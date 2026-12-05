@@ -7,7 +7,8 @@ OriginOS 对话通知样式增强模块，基于 LSPosed，让通知以 OriginOS
 ## 下载
 
 - 直链：<https://aka.doubaocdn.com/s/VjplkHlztg>
-- 发布页：<https://gitee.com/LuoXiaohei520/originosduihuayangshitongzhi/releases>
+- GitHub 发布页：<https://github.com/LuoXiaohei-520/chatnotify/releases>
+- Gitee 发布页：<https://gitee.com/LuoXiaohei520/originosduihuayangshitongzhi/releases>
 
 安装前请确认已装 LSPosed，模块作用域勾选「系统界面」（`com.android.systemui`）。
 
