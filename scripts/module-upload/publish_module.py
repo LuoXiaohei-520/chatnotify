@@ -15,7 +15,7 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import requests
 
@@ -71,6 +71,114 @@ def parse_systems(text: str) -> list[str]:
         if value not in values:
             values.append(value)
     return values
+
+
+PLATFORM_BY_HOST = (
+    ("github.com", "GitHub"),
+    ("gitee.com", "Gitee"),
+    ("coolapk.com", "酷安"),
+    ("bilibili.com", "哔哩哔哩"),
+    ("b23.tv", "哔哩哔哩"),
+    ("weibo.com", "微博"),
+    ("weibo.cn", "微博"),
+    ("xiaohongshu.com", "小红书"),
+    ("xhslink.com", "小红书"),
+    ("douyin.com", "抖音"),
+    ("tiktok.com", "TikTok"),
+    ("t.me", "Telegram"),
+    ("telegram.me", "Telegram"),
+)
+
+
+def clean_issue_text(text: str) -> str:
+    value = text.strip()
+    return "" if value.startswith("_No response_") else value
+
+
+def platform_for_url(host: str) -> str:
+    for suffix, label in PLATFORM_BY_HOST:
+        if host == suffix or host.endswith("." + suffix):
+            return label
+    return "主页"
+
+
+def normalize_author_links(value: Any) -> list[dict[str, str]]:
+    if not isinstance(value, list):
+        return []
+    links: list[dict[str, str]] = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        platform = str(item.get("platform") or "").strip()
+        url = str(item.get("url") or "").strip()
+        if not platform or not url.lower().startswith(("http://", "https://")):
+            continue
+        link = {
+            "platform": platform,
+            "handle": str(item.get("handle") or item.get("name") or "").strip().removeprefix("@"),
+            "url": url,
+        }
+        avatar = str(item.get("avatar") or "").strip()
+        if avatar:
+            link["avatar"] = avatar
+        links.append(link)
+    return links
+
+
+def parse_author_links(text: str, author: str, existing: list[dict[str, str]]) -> list[dict[str, str]]:
+    text = clean_issue_text(text)
+    if not text:
+        return existing
+    urls = [url.rstrip(".,;!?，。；！？、") for url in URL_RE.findall(text)]
+    urls = [url for url in urls if url]
+    if not urls:
+        raise PublishError("「开发者关注链接」需要填完整链接，并以 https:// 开头")
+    existing_by_url = {item["url"]: item for item in existing}
+    links: list[dict[str, str]] = []
+    for url in urls:
+        old = existing_by_url.get(url)
+        if old:
+            links.append(dict(old))
+            continue
+        parsed = urlparse(url)
+        if not parsed.netloc:
+            raise PublishError("「开发者关注链接」不是有效的链接，请检查后再填")
+        host = parsed.netloc.lower()
+        platform = platform_for_url(host)
+        path_parts = [part for part in parsed.path.split("/") if part]
+        if platform in ("GitHub", "Gitee") and path_parts:
+            handle = path_parts[0].removeprefix("@")
+        elif platform == "酷安":
+            match = re.search(r"/u/([^/?#]+)", parsed.path)
+            handle = author or (match.group(1) if match else "")
+        else:
+            handle = author or (path_parts[0].removeprefix("@") if path_parts else "")
+        links.append({"platform": platform, "handle": handle, "url": url})
+    return links
+
+
+def existing_systems(meta: dict[str, Any]) -> list[str]:
+    systems = meta.get("systems")
+    if isinstance(systems, list):
+        values = [item.strip() for item in systems if isinstance(item, str) and item.strip()]
+        if values:
+            return values
+    single = meta.get("system")
+    return [single.strip()] if isinstance(single, str) and single.strip() else []
+
+
+def apply_form_metadata(meta: dict[str, Any], issue_body: str) -> None:
+    author = clean_issue_text(issue_section(issue_body, "开发者"))
+    if author:
+        if len(author) > 100:
+            raise PublishError("「开发者」最多填 100 个字")
+        meta["author"] = author
+    else:
+        meta["author"] = str(meta.get("author") or "").strip()
+
+    existing_links = normalize_author_links(meta.get("authorLinks"))
+    meta["authorLinks"] = parse_author_links(issue_section(issue_body, "开发者关注链接"), meta["author"], existing_links)
+    meta["systems"] = parse_systems(clean_issue_text(issue_section(issue_body, "支持的系统版本"))) or existing_systems(meta)
 
 
 def extract_attachment_urls(body: str) -> list[str]:
@@ -163,6 +271,15 @@ def validate_meta(meta: dict[str, Any]) -> None:
         systems = meta.get("systems")
         if not isinstance(systems, list) or any(not isinstance(item, str) or not item.strip() for item in systems):
             raise PublishError("module.json 的 systems 必须是字符串数组")
+    if "authorLinks" in meta:
+        links = meta.get("authorLinks")
+        if not isinstance(links, list) or any(
+            not isinstance(item, dict)
+            or not str(item.get("platform") or "").strip()
+            or not str(item.get("url") or "").strip().lower().startswith(("http://", "https://"))
+            for item in links
+        ):
+            raise PublishError("module.json 的 authorLinks 格式不正确")
 
 
 def build_canonical_package(meta: dict[str, Any], dex: bytes) -> bytes:
@@ -382,9 +499,6 @@ def main() -> int:
     issue_body = os.environ.get("ISSUE_BODY", "")
     package_path = os.environ.get("MODULE_PACKAGE_PATH", "")
     changelog = issue_section(issue_body, "更新日志") if issue_body else os.environ.get("MODULE_CHANGELOG", "")
-    author = (issue_section(issue_body, "开发者") if issue_body else os.environ.get("MODULE_AUTHOR", "")).strip()
-    if author == "_No response_":
-        author = ""
     try:
         if package_path:
             raw_zip = Path(package_path).read_bytes()
@@ -404,28 +518,9 @@ def main() -> int:
                     last_error = str(exc)
             if not raw_zip:
                 raise PublishError(last_error)
-        systems_text = (issue_section(issue_body, "支持的系统版本") if issue_body else os.environ.get("MODULE_SYSTEMS", "")).strip()
-        if systems_text == "_No response_":
-            systems_text = ""
-        systems = parse_systems(systems_text)
         meta, dex = load_package(raw_zip)
-        if author:
-            meta["author"] = author
-        if systems:
-            meta["systems"] = systems
-        else:
-            source_systems = meta.get("systems")
-            if isinstance(source_systems, list):
-                systems = [item.strip() for item in source_systems if isinstance(item, str) and item.strip()]
-            elif isinstance(source_systems, str) and source_systems.strip():
-                systems = [source_systems.strip()]
-            else:
-                single = meta.get("system")
-                systems = [single.strip()] if isinstance(single, str) and single.strip() else []
-            meta["systems"] = systems
+        apply_form_metadata(meta, issue_body)
         validate_meta(meta)
-        if not str(meta.get("author") or "").strip():
-            raise PublishError("请填写「开发者」：在页面「开发者」一栏写上名字或昵称，或者在模块包的 module.json 里写好 author 再上传")
         if os.environ.get("DRY_RUN", "") == "1":
             canonical = build_canonical_package(meta, dex)
             print(json.dumps({
@@ -437,6 +532,7 @@ def main() -> int:
                 "size": len(canonical),
                 "md5": hashlib.md5(canonical).hexdigest(),
                 "author": meta.get("author"),
+                "authorLinks": meta.get("authorLinks"),
                 "systems": meta.get("systems"),
             }, ensure_ascii=False))
             return 0
