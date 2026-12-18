@@ -62,6 +62,17 @@ def normalize_changelog(text: str) -> str:
     return "\n".join(f"{index}. {line}" for index, line in enumerate(lines, 1))
 
 
+def parse_systems(text: str) -> list[str]:
+    values: list[str] = []
+    for part in re.split(r"[,，、;；\n]+", text):
+        value = part.strip()
+        if not value or value.startswith("_No response_"):
+            continue
+        if value not in values:
+            values.append(value)
+    return values
+
+
 def extract_attachment_urls(body: str) -> list[str]:
     package_text = issue_section(body, "模块包")
     urls = URL_RE.findall(package_text)
@@ -148,6 +159,10 @@ def validate_meta(meta: dict[str, Any]) -> None:
         raise PublishError("module.json 的 settings 必须是数组")
     if "pages" in meta and not isinstance(meta["pages"], list):
         raise PublishError("module.json 的 pages 必须是数组")
+    if "systems" in meta:
+        systems = meta.get("systems")
+        if not isinstance(systems, list) or any(not isinstance(item, str) or not item.strip() for item in systems):
+            raise PublishError("module.json 的 systems 必须是字符串数组")
 
 
 def build_canonical_package(meta: dict[str, Any], dex: bytes) -> bytes:
@@ -367,6 +382,9 @@ def main() -> int:
     issue_body = os.environ.get("ISSUE_BODY", "")
     package_path = os.environ.get("MODULE_PACKAGE_PATH", "")
     changelog = issue_section(issue_body, "更新日志") if issue_body else os.environ.get("MODULE_CHANGELOG", "")
+    author = (issue_section(issue_body, "开发者") if issue_body else os.environ.get("MODULE_AUTHOR", "")).strip()
+    if author == "_No response_":
+        author = ""
     try:
         if package_path:
             raw_zip = Path(package_path).read_bytes()
@@ -386,7 +404,28 @@ def main() -> int:
                     last_error = str(exc)
             if not raw_zip:
                 raise PublishError(last_error)
+        systems_text = (issue_section(issue_body, "支持的系统版本") if issue_body else os.environ.get("MODULE_SYSTEMS", "")).strip()
+        if systems_text == "_No response_":
+            systems_text = ""
+        systems = parse_systems(systems_text)
         meta, dex = load_package(raw_zip)
+        if author:
+            meta["author"] = author
+        if systems:
+            meta["systems"] = systems
+        else:
+            source_systems = meta.get("systems")
+            if isinstance(source_systems, list):
+                systems = [item.strip() for item in source_systems if isinstance(item, str) and item.strip()]
+            elif isinstance(source_systems, str) and source_systems.strip():
+                systems = [source_systems.strip()]
+            else:
+                single = meta.get("system")
+                systems = [single.strip()] if isinstance(single, str) and single.strip() else []
+            meta["systems"] = systems
+        validate_meta(meta)
+        if not str(meta.get("author") or "").strip():
+            raise PublishError("请填写「开发者」：在页面「开发者」一栏写上名字或昵称，或者在模块包的 module.json 里写好 author 再上传")
         if os.environ.get("DRY_RUN", "") == "1":
             canonical = build_canonical_package(meta, dex)
             print(json.dumps({
@@ -397,6 +436,8 @@ def main() -> int:
                 "versionCode": meta["versionCode"],
                 "size": len(canonical),
                 "md5": hashlib.md5(canonical).hexdigest(),
+                "author": meta.get("author"),
+                "systems": meta.get("systems"),
             }, ensure_ascii=False))
             return 0
         result = publish(meta, dex, changelog)
