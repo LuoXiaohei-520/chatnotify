@@ -1,0 +1,25 @@
+name: 上传扩展模块
+about: 上传 module.json + classes.dex 的模块包，自动校验并发布到测试版仓库
+title: "[模块上传] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请按扩展模块规范准备 zip 模块包（根目录包含 module.json 和 classes.dex），在下方的模块包输入框中直接拖入或选择附件上传。
+        提交后会自动校验、补充版本信息并发布到测试版模块仓库，结果会回复在本 Issue 下方。
+  - type: textarea
+    id: package
+    attributes:
+      label: 模块包
+      description: 拖入或选择 zip 模块包，上传完成后保留 GitHub 生成的附件链接即可
+      placeholder: 把模块 zip 拖到这里上传
+    validations:
+      required: true
+  - type: textarea
+    id: changelog
+    attributes:
+      label: 更新日志
+      description: 每行一条，可不填；不填时会读取模块包内的 updateLog，否则自动生成
+      placeholder: 例如：新增某功能
+    validations:
+      required: false
