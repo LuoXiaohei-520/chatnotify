@@ -75,6 +75,24 @@ def delete_file(path: str, message: str) -> None:
         raise base.publish_api_error(f"删除 {path} ", response)
 
 
+def module_image_paths(module_id: str) -> list[str]:
+    response = base.gitee_request("GET", "contents/images", params={"ref": base.GITEE_BRANCH})
+    if response.status_code != 200:
+        return []
+    items = response.json()
+    if not isinstance(items, list):
+        return []
+    paths: list[str] = []
+    for item in items:
+        if not isinstance(item, dict) or item.get("type") not in (None, "file"):
+            continue
+        name = str(item.get("name") or "")
+        stem = str(item.get("path") or f"images/{name}")
+        if name.startswith(f"{module_id}-") or name.startswith(f"{module_id}."):
+            paths.append(stem)
+    return paths
+
+
 def verify_removed(module_id: str) -> None:
     for _ in range(4):
         response = base.gitee_request("GET", "contents/modules.json", params={"ref": base.GITEE_BRANCH})
@@ -135,6 +153,7 @@ def main() -> int:
         preview_match = re.search(r"/raw/master/(images/[^?\s]+)", preview)
         if preview_match:
             paths.append(preview_match.group(1))
+        paths.extend(module_image_paths(module_id))
         for path in dict.fromkeys(paths):
             delete_file(path, message)
         verify_removed(module_id)

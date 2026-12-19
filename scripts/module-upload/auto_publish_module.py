@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import sys
 from typing import Any
 
 import publish_module as base
@@ -65,6 +64,8 @@ def main() -> int:
             )
         _STATE["security"] = security
         _STATE["vt"] = vt
+        # publish() 内部会再次生成模块包，这里复用已查杀的字节，避免 ZIP 时间戳变化导致检测与上架内容不一致。
+        base.build_canonical_package = lambda _meta, _dex: canonical
         return original_publish(meta, dex, changelog)
 
     base.publish = publish_with_scan
