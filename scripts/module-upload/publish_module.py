@@ -9,7 +9,11 @@ import io
 import json
 import os
 import re
+import shutil
+import struct
+import subprocess
 import sys
+import tempfile
 import time
 import zipfile
 from datetime import datetime, timedelta, timezone
@@ -34,8 +38,10 @@ DOWNLOAD_BASE = os.environ.get(
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,48}$")
 ENTRY_RE = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$.]*$")
 URL_RE = re.compile(r"https?://[^\s<>\"'\)]+")
-MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+MAX_UPLOAD_BYTES = 80 * 1024 * 1024
+MAX_MODULE_BYTES = 20 * 1024 * 1024
 MAX_DEX_BYTES = 20 * 1024 * 1024
+CHATNOTIFY_PLUGIN_DESC = "Lcom/liquidglass/chatnotify/plugin/ChatNotifyPlugin;"
 
 
 class PublishError(Exception):
@@ -211,12 +217,29 @@ def download_attachment(url: str, gh_token: str) -> bytes:
     if response.status_code != 200:
         raise PublishError(f"模块包下载失败（HTTP {response.status_code}）")
     if len(response.content) > MAX_UPLOAD_BYTES:
-        raise PublishError("模块包超过 20MB 上限")
+        raise PublishError("上传文件超过 80MB 上限")
     return response.content
 
 
+def parse_module_files(meta_bytes: bytes, dex: bytes) -> tuple[dict[str, Any], bytes]:
+    if len(meta_bytes) > 2 * 1024 * 1024:
+        raise PublishError("module.json 超过 2MB 上限")
+    if len(dex) > MAX_DEX_BYTES:
+        raise PublishError("classes.dex 超过 20MB 上限")
+    if not dex.startswith(b"dex\n"):
+        raise PublishError("classes.dex 不是有效的 dex 文件")
+    try:
+        meta = json.loads(meta_bytes.decode("utf-8-sig"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise PublishError(f"module.json 解析失败：{exc}") from exc
+    if not isinstance(meta, dict):
+        raise PublishError("module.json 顶层必须是对象")
+    validate_meta(meta)
+    return meta, dex
+
+
 def load_package(raw_zip: bytes) -> tuple[dict[str, Any], bytes]:
-    if not raw_zip or len(raw_zip) > MAX_UPLOAD_BYTES:
+    if not raw_zip or len(raw_zip) > MAX_MODULE_BYTES:
         raise PublishError("模块包为空或超过 20MB 上限")
     try:
         with zipfile.ZipFile(io.BytesIO(raw_zip)) as archive:
@@ -231,16 +254,324 @@ def load_package(raw_zip: bytes) -> tuple[dict[str, Any], bytes]:
             dex = archive.read("classes.dex")
     except zipfile.BadZipFile:
         raise PublishError("模块包不是有效的 zip 文件")
-    if not dex.startswith(b"dex\n"):
-        raise PublishError("classes.dex 不是有效的 dex 文件")
+    return parse_module_files(meta_bytes, dex)
+
+
+def find_aapt2() -> str:
+    override = os.environ.get("AAPT2", "").strip()
+    if override and Path(override).is_file():
+        return override
+    candidates: list[Path] = []
+    for env_key in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        base = os.environ.get(env_key)
+        if base:
+            candidates.extend(sorted(Path(base).glob("build-tools/*/aapt2"), reverse=True))
+    candidates.extend(sorted(Path("/usr/local/lib/android/sdk/build-tools").glob("*/aapt2"), reverse=True))
+    which = shutil.which("aapt2")
+    if which:
+        candidates.append(Path(which))
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    raise PublishError("服务器缺少 aapt2，无法读取 APK 信息")
+
+
+def run_aapt2(args: list[str]) -> str:
     try:
-        meta = json.loads(meta_bytes.decode("utf-8-sig"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise PublishError(f"module.json 解析失败：{exc}") from exc
-    if not isinstance(meta, dict):
-        raise PublishError("module.json 顶层必须是对象")
+        result = subprocess.run([find_aapt2(), *args], capture_output=True, text=True, timeout=45)
+    except subprocess.TimeoutExpired as exc:
+        raise PublishError("读取 APK 信息超时") from exc
+    if result.returncode != 0:
+        detail = result.stderr.strip()[:200] or f"退出码 {result.returncode}"
+        raise PublishError(f"读取 APK 信息失败：{detail}")
+    return result.stdout
+
+
+def resolve_resource_string(resources_dump: str, res_id: str) -> str:
+    match = re.search(
+        r"^\s*resource\s+" + re.escape(res_id) + r"\b[^\n]*\n\s*\(\)\s+(\"(?:\\.|[^\"\\])*\")",
+        resources_dump,
+        re.M,
+    )
+    if not match:
+        return ""
+    try:
+        value = json.loads(match.group(1))
+    except ValueError:
+        value = match.group(1).strip('"')
+    return value if isinstance(value, str) else ""
+
+
+def _read_apk_info_file(apk_path: str) -> dict[str, Any]:
+    badging = run_aapt2(["dump", "badging", apk_path])
+    package = version_code = version_name = label = ""
+    for line in badging.splitlines():
+        if line.startswith("package:"):
+            match = re.search(r"name='([^']*)'", line)
+            if match:
+                package = match.group(1)
+            vc = re.search(r"versionCode='([^']*)'", line)
+            if vc:
+                version_code = vc.group(1)
+            vn = re.search(r"versionName='([^']*)'", line)
+            if vn:
+                version_name = vn.group(1)
+        elif line.startswith("application-label:"):
+            label = line.split(":", 1)[1].strip().strip("'")
+
+    tree = run_aapt2(["dump", "xmltree", "--file", "AndroidManifest.xml", apk_path])
+    scope: list[str] = []
+    description = ""
+    desc_res_id = ""
+    queries_indent: int | None = None
+    app_indent: int | None = None
+    pending_package = False
+    for line in tree.splitlines():
+        stripped = line.strip()
+        indent = len(line) - len(line.lstrip())
+        if stripped.startswith("E: queries"):
+            queries_indent = indent
+            continue
+        if queries_indent is not None:
+            if stripped.startswith("E: ") and indent <= queries_indent:
+                queries_indent = None
+            else:
+                if stripped.startswith("E: package"):
+                    pending_package = True
+                elif pending_package and "android:name" in stripped:
+                    match = re.search(r':name\([^)]*\)="([^"]+)"', stripped)
+                    if match and match.group(1) not in scope:
+                        scope.append(match.group(1))
+                    pending_package = False
+        if stripped.startswith("E: application"):
+            app_indent = indent
+            continue
+        if app_indent is not None:
+            if stripped.startswith("E: ") and indent <= app_indent:
+                app_indent = None
+            elif "android:description" in stripped:
+                match = re.search(r':description\([^)]*\)=@?(0x[0-9a-fA-F]+|"[^"]*")', stripped)
+                if match:
+                    value = match.group(1)
+                    if value.startswith("0x"):
+                        desc_res_id = value
+                    else:
+                        description = value.strip('"')
+    if not package:
+        match = re.search(r'^\s*A:\s+package="([^"]+)"', tree, re.M)
+        if match:
+            package = match.group(1)
+    if not version_name:
+        match = re.search(r':versionName\([^)]*\)="([^"]*)"', tree)
+        if match:
+            version_name = match.group(1)
+    if not version_code:
+        match = re.search(r':versionCode\([^)]*\)=(\d+)', tree)
+        if match:
+            version_code = match.group(1)
+    if desc_res_id:
+        try:
+            resolved = resolve_resource_string(run_aapt2(["dump", "resources", apk_path]), desc_res_id)
+        except PublishError:
+            resolved = ""
+        if resolved:
+            description = resolved
+    return {
+        "package": package,
+        "versionCode": version_code,
+        "versionName": version_name,
+        "label": label,
+        "description": description,
+        "scope": scope,
+    }
+
+
+def read_apk_info(apk_bytes: bytes) -> dict[str, Any]:
+    with tempfile.NamedTemporaryFile(prefix="chatnotify-", suffix=".apk") as temp:
+        temp.write(apk_bytes)
+        temp.flush()
+        return _read_apk_info_file(temp.name)
+
+
+def dex_class_descriptor(data: bytes, string_ids_off: int, type_ids_off: int, type_idx: int) -> str:
+    string_idx = struct.unpack_from("<I", data, type_ids_off + type_idx * 4)[0]
+    string_off = struct.unpack_from("<I", data, string_ids_off + string_idx * 4)[0]
+    offset = string_off
+    while data[offset] & 0x80:
+        offset += 1
+    offset += 1
+    end = data.find(b"\x00", offset)
+    if end < 0:
+        return ""
+    return data[offset:end].decode("utf-8", "replace")
+
+
+def detect_plugin_entries(dex: bytes) -> list[str]:
+    try:
+        if len(dex) < 112 or not dex.startswith(b"dex\n"):
+            return []
+        _, string_ids_off = struct.unpack_from("<II", dex, 56)
+        _, type_ids_off = struct.unpack_from("<II", dex, 64)
+        class_defs_size, class_defs_off = struct.unpack_from("<II", dex, 96)
+        entries: set[str] = set()
+        for index in range(class_defs_size):
+            offset = class_defs_off + 32 * index
+            if offset + 32 > len(dex):
+                break
+            class_idx = struct.unpack_from("<I", dex, offset)[0]
+            interfaces_off = struct.unpack_from("<I", dex, offset + 12)[0]
+            if not interfaces_off:
+                continue
+            count = struct.unpack_from("<I", dex, interfaces_off)[0]
+            for item in range(min(count, 64)):
+                type_idx = struct.unpack_from("<H", dex, interfaces_off + 4 + 2 * item)[0]
+                if dex_class_descriptor(dex, string_ids_off, type_ids_off, type_idx) != CHATNOTIFY_PLUGIN_DESC:
+                    continue
+                descriptor = dex_class_descriptor(dex, string_ids_off, type_ids_off, class_idx)
+                if descriptor.startswith("L") and descriptor.endswith(";"):
+                    entries.add(descriptor[1:-1].replace("/", "."))
+                break
+        return sorted(entries)
+    except (struct.error, IndexError):
+        return []
+
+
+def choose_plugin_entry(entries: list[str]) -> str:
+    candidates = [item for item in entries if "$" not in item] or entries
+    if not candidates:
+        return ""
+    preferred = [
+        item for item in candidates
+        if item.rsplit(".", 1)[-1] in ("Entry", "HookEntry", "PluginEntry", "Plugin")
+        or item.rsplit(".", 1)[-1].endswith("Entry")
+    ]
+    return (preferred or candidates)[0]
+
+
+def sanitize_module_id(package: str) -> str:
+    value = re.sub(r"[^A-Za-z0-9_-]+", "-", package).strip("-")[:48].rstrip("-")
+    return value or "module"
+
+
+def apk_to_package(apk_bytes: bytes) -> tuple[dict[str, Any], bytes]:
+    if not apk_bytes or len(apk_bytes) > MAX_UPLOAD_BYTES:
+        raise PublishError("APK 为空或超过 80MB 上限")
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(apk_bytes))
+    except zipfile.BadZipFile:
+        raise PublishError("不是有效的 APK 文件")
+    with archive:
+        infos = {info.filename: info for info in archive.infolist() if not info.is_dir()}
+        if "AndroidManifest.xml" not in infos:
+            raise PublishError("不是有效的 APK：缺少 AndroidManifest.xml")
+        if "classes.dex" not in infos:
+            raise PublishError("APK 里没有 classes.dex")
+        extra_dex = sorted(name for name in infos if re.fullmatch(r"classes\d*\.dex", name) and name != "classes.dex")
+        if extra_dex:
+            raise PublishError("APK 里有多个 dex（classes.dex、classes2.dex…），扩展模块目前只支持单个 classes.dex")
+        if infos["classes.dex"].file_size > MAX_DEX_BYTES:
+            raise PublishError("classes.dex 超过 20MB 上限")
+        dex = archive.read("classes.dex")
+        base: dict[str, Any] = {}
+        if "assets/module.json" in infos:
+            try:
+                parsed = json.loads(archive.read("assets/module.json").decode("utf-8-sig"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise PublishError(f"APK 里的 assets/module.json 解析失败：{exc}") from exc
+            if not isinstance(parsed, dict):
+                raise PublishError("APK 里的 assets/module.json 顶层必须是对象")
+            base = parsed
+        xposed_entry = ""
+        if "META-INF/xposed/java_init.list" in infos:
+            for line in archive.read("META-INF/xposed/java_init.list").decode("utf-8", "replace").splitlines():
+                value = line.strip()
+                if value and not value.startswith("#"):
+                    xposed_entry = value
+                    break
+        xposed_scope: list[str] = []
+        if "META-INF/xposed/scope.list" in infos:
+            for line in archive.read("META-INF/xposed/scope.list").decode("utf-8", "replace").splitlines():
+                value = line.strip()
+                if re.fullmatch(r"[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+", value) and value not in xposed_scope:
+                    xposed_scope.append(value)
+
+    info = read_apk_info(apk_bytes)
+    package = str(info.get("package") or "").strip()
+    entry = str(base.get("entry") or "").strip()
+    if not entry:
+        entry = choose_plugin_entry(detect_plugin_entries(dex)) or xposed_entry
+    if not entry:
+        raise PublishError("APK 里没有找到扩展模块入口：入口类需要实现 ChatNotifyPlugin")
+    base_id = str(base.get("id") or "").strip()
+    module_id = base_id or sanitize_module_id(package)
+    name = str(base.get("name") or "").strip() or str(info.get("label") or "").strip() or package or module_id
+    version = str(base.get("version") or "").strip() or str(info.get("versionName") or "").strip() or "1.0.0"
+    version_code = base.get("versionCode")
+    if isinstance(version_code, bool) or not isinstance(version_code, int) or version_code < 1:
+        try:
+            version_code = int(str(info.get("versionCode") or "").strip() or "1")
+        except ValueError:
+            version_code = 1
+    description = str(base.get("description") or "").strip() or str(info.get("description") or "").strip()
+    summary = str(base.get("summary") or "").strip() or description or name
+    description = description or summary
+    base_scope = base.get("scope") if isinstance(base.get("scope"), list) else []
+    scope = base_scope or info.get("scope") or xposed_scope or []
+    meta = dict(base)
+    meta.update({
+        "id": module_id,
+        "name": name[:100],
+        "version": version[:64],
+        "versionCode": version_code,
+        "entry": entry,
+        "summary": summary[:2000],
+        "description": description[:20000],
+        "scope": scope,
+    })
+    meta.setdefault("author", "")
+    meta.setdefault("authorLinks", [])
+    meta.setdefault("systems", [])
     validate_meta(meta)
     return meta, dex
+
+
+def parse_upload(raw_bytes: bytes) -> tuple[dict[str, Any], bytes]:
+    if not raw_bytes or len(raw_bytes) > MAX_UPLOAD_BYTES:
+        raise PublishError("上传文件为空或超过 80MB 上限")
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(raw_bytes))
+    except zipfile.BadZipFile:
+        raise PublishError("上传内容不是有效的 APK 或 zip 文件")
+    with archive:
+        names = [
+            info.filename for info in archive.infolist()
+            if not info.is_dir() and not info.filename.startswith("__MACOSX/")
+        ]
+        if "AndroidManifest.xml" in names:
+            return apk_to_package(raw_bytes)
+        if "module.json" in names and "classes.dex" in names:
+            return load_package(raw_bytes)
+        nested = []
+        for name in names:
+            if name == "module.json" or name.endswith("/module.json"):
+                prefix = name[:-len("module.json")]
+                dex_name = prefix + "classes.dex"
+                if dex_name in names:
+                    nested.append((name, dex_name))
+        if len(nested) == 1:
+            meta_bytes = archive.read(nested[0][0])
+            dex = archive.read(nested[0][1])
+            return parse_module_files(meta_bytes, dex)
+        if len(nested) > 1:
+            raise PublishError("zip 里有多个模块包，请只保留一个")
+        apks = [name for name in names if name.lower().endswith(".apk")]
+        if len(apks) == 1:
+            return apk_to_package(archive.read(apks[0]))
+        if len(apks) > 1:
+            raise PublishError("zip 里有多个 APK，请只保留一个")
+        if any(name.endswith(("gradlew", "build.gradle.kts", "settings.gradle.kts", "build.sh")) for name in names):
+            raise PublishError("上传的是源码包，不能直接发布。请上传编译好的模块 APK，或把 APK 打进 zip 上传")
+        raise PublishError("上传的 zip 里没有 APK，也没有 module.json + classes.dex")
 
 
 def validate_meta(meta: dict[str, Any]) -> None:
@@ -410,6 +741,8 @@ def verify_online(module_id: str, version_code: int, zip_bytes: bytes) -> None:
 
 def publish(meta: dict[str, Any], dex: bytes, changelog: str) -> dict[str, Any]:
     canonical = build_canonical_package(meta, dex)
+    if len(canonical) > MAX_MODULE_BYTES:
+        raise PublishError("生成的模块包超过 20MB 上限")
     file_md5 = hashlib.md5(canonical).hexdigest()
     module_id = meta["id"]
     version_code = meta["versionCode"]
@@ -510,24 +843,23 @@ def main() -> int:
     changelog = issue_section(issue_body, "更新日志") if issue_body else os.environ.get("MODULE_CHANGELOG", "")
     try:
         if package_path:
-            raw_zip = Path(package_path).read_bytes()
+            meta, dex = parse_upload(Path(package_path).read_bytes())
         else:
             urls = extract_attachment_urls(issue_body)
             if not urls:
-                raise PublishError("没有在「模块包」栏找到 GitHub 附件链接，请上传 zip 模块包后再提交")
-            raw_zip = b""
-            last_error = "模块包不是有效的扩展模块 zip"
+                raise PublishError("没有在「模块包」栏找到 GitHub 附件链接，请上传编译好的模块 APK 或 zip 后再提交")
+            meta = None
+            dex = b""
+            last_error = "上传内容不是有效的 APK 或模块包"
             for url in urls:
                 try:
                     candidate = download_attachment(url, os.environ.get("GITHUB_TOKEN", ""))
-                    load_package(candidate)
-                    raw_zip = candidate
+                    meta, dex = parse_upload(candidate)
                     break
                 except PublishError as exc:
                     last_error = str(exc)
-            if not raw_zip:
+            if meta is None:
                 raise PublishError(last_error)
-        meta, dex = load_package(raw_zip)
         apply_form_metadata(meta, issue_body)
         validate_meta(meta)
         if os.environ.get("DRY_RUN", "") == "1":
