@@ -4,23 +4,28 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import sys
 import time
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import requests
 
 import publish_module as pub
+import unlist_module as cleanup
 
 OWNER_LOGIN = os.environ.get("OWNER_LOGIN", "LuoXiaohei-520")
 ISSUE_TITLE = os.environ.get("ISSUE_TITLE", "")
 ISSUE_AUTHOR = os.environ.get("ISSUE_AUTHOR", "")
 ACTOR = os.environ.get("ACTOR", "")
+BETA_REPO = os.environ.get("BETA_REPO", "LuoXiaohei520/chatnotify-modules-beta")
+BETA_BRANCH = os.environ.get("BETA_BRANCH", "master")
 BETA_RAW_BASE = os.environ.get(
     "BETA_RAW_BASE",
-    "https://gitee.com/LuoXiaohei520/chatnotify-modules-beta/raw/master",
+    f"https://gitee.com/{BETA_REPO}/raw/{BETA_BRANCH}",
 ).rstrip("/")
 STABLE_REPO = os.environ.get("PROMOTE_TARGET_REPO", "LuoXiaohei520/chatnotify-modules")
 STABLE_BRANCH = os.environ.get("PROMOTE_TARGET_BRANCH", "master")
@@ -87,11 +92,11 @@ def github_comment_and_close(ok: bool, result: dict[str, Any] | None, error: str
             f"- 大小：{result['size']} 字节\n"
             f"- MD5：`{result['md5']}`\n"
             f"- 正式版包：{result['downloadUrl']}\n\n"
-            "已回读正式版索引和模块包并校验通过。回到「对话通知 → 扩展模块 → 正式版」点右下角刷新即可看到。"
+            "已回读正式版索引和模块包并校验通过，并已从测试版仓库移除该模块。回到「对话通知 → 扩展模块 → 正式版」点右下角刷新即可看到。"
         )
     else:
         body = (
-            "## 发布正式版失败\n\n"
+            "## 模块转正失败\n\n"
             f"{error or '未知错误'}\n\n"
             "修正后可直接重新提交本 Issue；也可以从测试版模块详情页再次发起。"
         )
@@ -113,11 +118,44 @@ def github_comment_and_close(ok: bool, result: dict[str, Any] | None, error: str
         )
 
 
+def select_repo(repo: str, branch: str, raw_base: str) -> None:
+    pub.GITEE_REPO = repo
+    pub.GITEE_BRANCH = branch
+    pub.RAW_BASE = raw_base
+    pub.DOWNLOAD_BASE = f"{raw_base}/modules"
+
+
 def can_publish(beta_entry: dict[str, Any]) -> bool:
     if ACTOR == OWNER_LOGIN:
         return True
     uploader = str(beta_entry.get("uploader") or "").strip()
     return bool(uploader) and ACTOR == uploader and ISSUE_AUTHOR == uploader
+
+
+def remove_beta_module(module_id: str) -> None:
+    select_repo(BETA_REPO, BETA_BRANCH, BETA_RAW_BASE)
+    index = pub.fetch_index()
+    modules = index.get("modules") if isinstance(index.get("modules"), list) else []
+    target = next((item for item in modules if isinstance(item, dict) and item.get("id") == module_id), None)
+    message = f"模块转正后从测试版移除 {module_id}"
+    if target is not None:
+        modules.remove(target)
+        index["modules"] = modules
+        index["updatedAt"] = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+        pub.put_file(
+            "modules.json",
+            (json.dumps(index, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+            message,
+        )
+    paths = [f"modules/{module_id}.zip", f"source/{module_id}/module.json", f"source/{module_id}/classes.dex"]
+    preview = str(target.get("preview") or "") if isinstance(target, dict) else ""
+    preview_match = re.search(r"/raw/master/(images/[^?\s]+)", preview)
+    if preview_match:
+        paths.append(preview_match.group(1))
+    paths.extend(cleanup.module_image_paths(module_id))
+    for path in dict.fromkeys(paths):
+        cleanup.delete_file(path, message)
+    cleanup.verify_removed(module_id)
 
 
 def promote(module_id: str, beta_entry: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -130,24 +168,45 @@ def promote(module_id: str, beta_entry: dict[str, Any] | None = None) -> dict[st
     if meta.get("versionCode") != beta_entry.get("versionCode"):
         raise pub.PublishError("测试版模块包版本与索引不一致，请稍后重试")
 
-    pub.GITEE_REPO = STABLE_REPO
-    pub.GITEE_BRANCH = STABLE_BRANCH
-    pub.RAW_BASE = STABLE_RAW_BASE
-    pub.DOWNLOAD_BASE = f"{STABLE_RAW_BASE}/modules"
+    select_repo(STABLE_REPO, STABLE_BRANCH, STABLE_RAW_BASE)
 
     stable_index = pub.fetch_index()
     existing = next(
         (item for item in stable_index["modules"] if isinstance(item, dict) and item.get("id") == module_id),
         None,
     )
+    result: dict[str, Any] | None = None
     if existing:
         old_code = existing.get("versionCode")
-        if isinstance(old_code, int) and meta["versionCode"] <= old_code:
-            raise pub.PublishError(
-                f"测试版版本号必须高于正式版当前版本（正式版 versionCode={old_code}，测试版 versionCode={meta['versionCode']}）"
-            )
-    changelog = str(beta_entry.get("updateLog") or meta.get("updateLog") or "")
-    return pub.publish(meta, dex, changelog)
+        if isinstance(old_code, int):
+            if meta["versionCode"] < old_code:
+                raise pub.PublishError(
+                    f"测试版版本号必须高于正式版当前版本（正式版 versionCode={old_code}，测试版 versionCode={meta['versionCode']}）"
+                )
+            if meta["versionCode"] == old_code:
+                canonical = pub.build_canonical_package(meta, dex)
+                file_md5 = hashlib.md5(canonical).hexdigest()
+                if str(existing.get("md5") or "").lower() != file_md5:
+                    raise pub.PublishError(
+                        f"正式版已存在相同版本号但内容不同的模块包（versionCode={old_code}），请先提升测试版版本号"
+                    )
+                result = {
+                    "id": module_id,
+                    "name": existing.get("name") or meta["name"],
+                    "version": str(existing.get("version") or meta["version"]).strip(),
+                    "versionCode": old_code,
+                    "size": int(existing.get("size") or len(canonical)),
+                    "md5": file_md5,
+                    "downloadUrl": str(existing.get("downloadUrl") or f"{pub.DOWNLOAD_BASE}/{module_id}.zip"),
+                }
+    if result is None:
+        changelog = str(beta_entry.get("updateLog") or meta.get("updateLog") or "")
+        result = pub.publish(meta, dex, changelog)
+    try:
+        remove_beta_module(module_id)
+    except Exception as exc:  # noqa: BLE001 - 正式版已发布，需明确提示清理失败
+        raise pub.PublishError(f"正式版已发布，但从测试版移除模块失败：{exc}") from exc
+    return result
 
 
 def main() -> int:
