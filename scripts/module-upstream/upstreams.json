@@ -1,0 +1,34 @@
+{
+  "modules": [
+    {
+      "id": "fucsuperx",
+      "repo": "LuZe0y/FucSuperX",
+      "url": "https://github.com/LuZe0y/FucSuperX",
+      "adapter": "scripts/module-upstream/adapters/fucsuperx.py"
+    },
+    {
+      "id": "originmodifier",
+      "repo": "AritxOnly/OriginModifier",
+      "url": "https://github.com/AritxOnly/OriginModifier",
+      "adapter": "scripts/module-upstream/adapters/originmodifier.py"
+    },
+    {
+      "id": "origin-atomiclyric",
+      "repo": "ENDDREAM-ZM/Origin-AtomicLyric",
+      "url": "https://github.com/ENDDREAM-ZM/Origin-AtomicLyric",
+      "adapter": "scripts/module-upstream/adapters/origin-atomiclyric.py"
+    },
+    {
+      "id": "origin-notify-island",
+      "repo": "joelau0503/OriginOS-Notify-Island",
+      "url": "https://github.com/joelau0503/OriginOS-Notify-Island",
+      "adapter": "scripts/module-upstream/adapters/origin-notify-island.py"
+    },
+    {
+      "id": "iqoo-fan-rpm",
+      "repo": "chenfa6666/iqoo-fan-rpm",
+      "url": "https://github.com/chenfa6666/iqoo-fan-rpm",
+      "adapter": "scripts/module-upstream/adapters/iqoo-fan-rpm.py"
+    }
+  ]
+}

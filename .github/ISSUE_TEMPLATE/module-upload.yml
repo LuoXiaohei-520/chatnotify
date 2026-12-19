@@ -1,13 +1,11 @@
 name: 上传扩展模块
-description: 上传模块源码 zip 或 APK，自动构建、安全扫描并等待管理员审核发布
+description: 上传模块源码 zip 或 APK，等待管理员审核发布
 title: "[模块上传] "
 body:
   - type: markdown
     attributes:
       value: |
-        把模块源码 zip 或编译好的 APK 传到「模块包」即可：模块名称、介绍、版本、入口会自动读取，不用自己准备 module.json 和 classes.dex。
-
-        源码 zip 需包含 Java 源码和 AndroidManifest.xml，机器人会自动编译、做 VirusTotal 病毒扫描和危险代码静态检测。检测结果会评论在本 Issue；管理员回复 `/通过` 或添加 `通过` 标签后才会发布到测试版，避免恶意代码直接上线。
+        把编译好的 APK 或源码 zip 传到「模块包」即可：模块名称、介绍、版本、入口会自动读取，不用自己准备 module.json 和 classes.dex。
   - type: textarea
     id: package
     attributes:
@@ -70,6 +68,14 @@ body:
       label: 支持的作用域版本
       description: 选填；例如 游戏魔盒 V15.0.08.02_de，多个用逗号隔开，不填读取 scopeVersions。
       placeholder: 例如：游戏魔盒V15.0.08.02_de
+    validations:
+      required: false
+  - type: input
+    id: open_source
+    attributes:
+      label: 原始开源链接
+      description: 选填；正式版模块会绑定该开源项目，上游发布新版本后自动检查并尝试适配。
+      placeholder: 例如：https://github.com/LuZe0y/FucSuperX
     validations:
       required: false
   - type: textarea

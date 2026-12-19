@@ -203,6 +203,26 @@ def apply_form_metadata(meta: dict[str, Any], issue_body: str) -> None:
     ):
         parsed = parse_list(clean_issue_text(issue_section(issue_body, heading)))
         meta[key] = parsed or existing_list(meta, key, legacy_key)
+    source_text = clean_issue_text(issue_section(issue_body, "原始开源链接"))
+    if source_text:
+        urls = [url.rstrip(".,;!?，。；！？、") for url in URL_RE.findall(source_text)]
+        if not urls:
+            raise PublishError("「原始开源链接」需要填写完整链接，并以 https:// 开头")
+        existing_sources = meta.get("openSource") if isinstance(meta.get("openSource"), list) else []
+        notes = {
+            str(item.get("url") or "").strip(): str(item.get("note") or "").strip()
+            for item in existing_sources
+            if isinstance(item, dict)
+        }
+        sources = []
+        for url in dict.fromkeys(urls):
+            parsed = urlparse(url)
+            name = parsed.path.strip("/").split("/")[-1] if parsed.path.strip("/") else parsed.netloc
+            item = {"name": name or url, "url": url}
+            if notes.get(url):
+                item["note"] = notes[url]
+            sources.append(item)
+        meta["openSource"] = sources
     uploader = clean_issue_text(os.environ.get("ISSUE_AUTHOR", ""))
     if uploader:
         meta["uploader"] = uploader
@@ -566,7 +586,6 @@ def apk_to_package(apk_bytes: bytes) -> tuple[dict[str, Any], bytes]:
     meta.setdefault("devices", [])
     meta.setdefault("scopeVersions", [])
     validate_meta(meta)
-    meta["_permissions"] = info.get("permissions") or []
     return meta, dex
 
 
@@ -1221,12 +1240,7 @@ def build_source_package(raw_bytes: bytes) -> tuple[dict[str, Any], bytes]:
         "scopeVersions": [],
     }
     meta_bytes = (json.dumps(meta, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-    parsed_meta, parsed_dex = parse_module_files(meta_bytes, dex)
-    parsed_meta["_permissions"] = meta_info.get("permissions") or []
-    parsed_meta["_source_text"] = "\n".join(
-        data.decode("utf-8", "replace") for data in java_bytes.values()
-    )[:4_000_000]
-    return parsed_meta, parsed_dex
+    return parse_module_files(meta_bytes, dex)
 
 def parse_upload(raw_bytes: bytes) -> tuple[dict[str, Any], bytes]:
     if not raw_bytes or len(raw_bytes) > MAX_UPLOAD_BYTES:
@@ -1494,409 +1508,10 @@ def publish(meta: dict[str, Any], dex: bytes, changelog: str) -> dict[str, Any]:
     }
 
 
-SENSITIVE_PERMISSIONS: dict[str, tuple[str, str]] = {
-    "READ_SMS": ("高", "读取短信"),
-    "RECEIVE_SMS": ("高", "接收短信"),
-    "SEND_SMS": ("高", "发送短信"),
-    "READ_CALL_LOG": ("高", "读取通话记录"),
-    "WRITE_CALL_LOG": ("高", "写入通话记录"),
-    "PROCESS_OUTGOING_CALLS": ("高", "监听呼出电话"),
-    "READ_CONTACTS": ("高", "读取联系人"),
-    "WRITE_CONTACTS": ("高", "修改联系人"),
-    "CAMERA": ("高", "使用相机"),
-    "RECORD_AUDIO": ("高", "录音"),
-    "ACCESS_FINE_LOCATION": ("高", "精确定位"),
-    "ACCESS_BACKGROUND_LOCATION": ("高", "后台定位"),
-    "ACCESS_COARSE_LOCATION": ("中", "粗略定位"),
-    "READ_PHONE_STATE": ("高", "读取手机状态和设备标识"),
-    "READ_PHONE_NUMBERS": ("高", "读取本机号码"),
-    "BIND_ACCESSIBILITY_SERVICE": ("高", "无障碍服务"),
-    "BIND_DEVICE_ADMIN": ("高", "设备管理器"),
-    "MANAGE_EXTERNAL_STORAGE": ("高", "管理所有文件"),
-    "REQUEST_INSTALL_PACKAGES": ("高", "安装应用"),
-    "SYSTEM_ALERT_WINDOW": ("中", "悬浮窗"),
-    "QUERY_ALL_PACKAGES": ("中", "查询所有应用"),
-    "INTERNET": ("中", "网络访问"),
-    "WRITE_EXTERNAL_STORAGE": ("中", "写入外部存储"),
-    "READ_EXTERNAL_STORAGE": ("中", "读取外部存储"),
-    "READ_MEDIA_IMAGES": ("中", "读取图片"),
-    "READ_MEDIA_VIDEO": ("中", "读取视频"),
-    "READ_MEDIA_AUDIO": ("中", "读取音频"),
-    "POST_NOTIFICATIONS": ("低", "发送通知"),
-    "ACCESS_NETWORK_STATE": ("低", "读取网络状态"),
-}
-
-SECURITY_PATTERN_GROUPS: list[tuple[str, str, list[tuple[str, str]]]] = [
-    ("高", "动态加载代码", [
-        (r"DexClassLoader", "DexClassLoader"),
-        (r"InMemoryDexClassLoader", "InMemoryDexClassLoader"),
-        (r"BaseDexClassLoader", "BaseDexClassLoader"),
-        (r"dalvik/system/DexFile", "DexFile"),
-        (r"loadDex", "loadDex"),
-    ]),
-    ("高", "执行系统命令", [
-        (r"ProcessBuilder", "ProcessBuilder"),
-        (r"Runtime\.getRuntime", "Runtime.getRuntime"),
-        (r"getRuntime\s*\(\s*\)\s*\.\s*exec", "Runtime.exec"),
-        (r"Runtime\.exec", "Runtime.exec"),
-        (r"Ljava/lang/Runtime;", "Runtime"),
-    ]),
-    ("高", "短信或设备标识操作", [
-        (r"SmsManager", "SmsManager"),
-        (r"sendTextMessage", "sendTextMessage"),
-        (r"TelephonyManager", "TelephonyManager"),
-        (r"getDeviceId", "getDeviceId"),
-        (r"getImei", "getImei"),
-        (r"getSubscriberId", "getSubscriberId"),
-    ]),
-    ("高", "无障碍或设备管理", [
-        (r"AccessibilityService", "AccessibilityService"),
-        (r"DevicePolicyManager", "DevicePolicyManager"),
-        (r"BIND_ACCESSIBILITY_SERVICE", "BIND_ACCESSIBILITY_SERVICE"),
-        (r"BIND_DEVICE_ADMIN", "BIND_DEVICE_ADMIN"),
-    ]),
-    ("中", "网络请求", [
-        (r"HttpURLConnection", "HttpURLConnection"),
-        (r"URLConnection", "URLConnection"),
-        (r"openConnection\s*\(", "openConnection"),
-        (r"java\.net\.Socket", "java.net.Socket"),
-        (r"java/net/Socket", "java.net.Socket"),
-        (r"okhttp", "OkHttp"),
-        (r"Retrofit", "Retrofit"),
-        (r"WebSocket", "WebSocket"),
-        (r"https?://", "URL"),
-    ]),
-    ("中", "文件读写", [
-        (r"FileInputStream", "FileInputStream"),
-        (r"FileOutputStream", "FileOutputStream"),
-        (r"RandomAccessFile", "RandomAccessFile"),
-        (r"openFileOutput", "openFileOutput"),
-        (r"openFileInput", "openFileInput"),
-        (r"getExternalStorageDirectory", "getExternalStorageDirectory"),
-        (r"java/io/FileInputStream", "FileInputStream"),
-        (r"java/io/FileOutputStream", "FileOutputStream"),
-    ]),
-    ("中", "剪贴板、定位、相机或录音", [
-        (r"ClipboardManager", "ClipboardManager"),
-        (r"getPrimaryClip", "getPrimaryClip"),
-        (r"LocationManager", "LocationManager"),
-        (r"getLastKnownLocation", "getLastKnownLocation"),
-        (r"MediaRecorder", "MediaRecorder"),
-        (r"Camera\.open", "Camera.open"),
-        (r"AudioRecord", "AudioRecord"),
-    ]),
-    ("低", "反射调用（Xposed 模块常见）", [
-        (r"Class\.forName", "Class.forName"),
-        (r"getDeclaredMethod", "getDeclaredMethod"),
-        (r"getDeclaredField", "getDeclaredField"),
-        (r"setAccessible", "setAccessible"),
-        (r"java/lang/reflect/Method", "reflect.Method"),
-        (r"java/lang/reflect/Field", "reflect.Field"),
-        (r"java/lang/reflect/Constructor", "reflect.Constructor"),
-    ]),
-    ("低", "加载本地库", [
-        (r"System\.loadLibrary", "System.loadLibrary"),
-        (r"loadLibrary\s*\(", "loadLibrary"),
-        (r"System\.load\s*\(", "System.load"),
-    ]),
-    ("低", "编码或动态代理", [
-        (r"Base64\.decode", "Base64.decode"),
-        (r"Base64\.encode", "Base64.encode"),
-        (r"java/lang/reflect/Proxy", "Proxy"),
-    ]),
-]
-
-URL_PATTERN = re.compile(r"https?://[^\s\"'<>)]+", re.I)
-IGNORED_URL_HOSTS = ("schemas.android.com", "www.w3.org", "w3.org", "apache.org", "java.sun.com")
-
-VIRUSTOTAL_API = "https://www.virustotal.com/api/v3"
+OWNER_LOGIN = "LuoXiaohei-520"
 APPROVAL_LABEL = "通过"
+REJECT_LABEL = "已驳回"
 REVIEW_MARKER = "<!-- chatnotify-review -->"
-
-
-def dex_string_pool(data: bytes) -> list[str]:
-    try:
-        if len(data) < 112 or not data.startswith(b"dex\n"):
-            return []
-        string_ids_size, string_ids_off = struct.unpack_from("<II", data, 56)
-        values: list[str] = []
-        for index in range(min(string_ids_size, 300_000)):
-            entry_off = string_ids_off + index * 4
-            if entry_off + 4 > len(data):
-                break
-            string_off = struct.unpack_from("<I", data, entry_off)[0]
-            if string_off >= len(data):
-                continue
-            cursor = string_off
-            while cursor < len(data) and data[cursor] & 0x80:
-                cursor += 1
-            cursor += 1
-            end = data.find(b"\x00", cursor)
-            if end < 0:
-                end = min(len(data), cursor + 256)
-            if end - cursor > 2000:
-                continue
-            values.append(data[cursor:end].decode("utf-8", "replace"))
-        return values
-    except (struct.error, IndexError):
-        return []
-
-
-def permission_findings_for(permissions: list[str]) -> list[dict[str, str]]:
-    findings: list[dict[str, str]] = []
-    seen: set[str] = set()
-    for permission in permissions:
-        name = str(permission).strip()
-        if not name or name in seen:
-            continue
-        seen.add(name)
-        short = name.rsplit(".", 1)[-1]
-        info = SENSITIVE_PERMISSIONS.get(short)
-        if info:
-            findings.append({"permission": name, "short": short, "level": info[0], "reason": info[1]})
-    return findings
-
-
-def scan_security(meta: dict[str, Any], dex: bytes) -> dict[str, Any]:
-    raw_permissions = [str(item) for item in (meta.get("_permissions") or []) if isinstance(item, str) and item.strip()]
-    source_text = str(meta.get("_source_text") or "")
-    permissions = list(dict.fromkeys(raw_permissions))
-    if source_text.strip():
-        scan_text = source_text
-        scanned_from = "Java 源码"
-    else:
-        strings = dex_string_pool(dex)
-        scan_text = "\n".join(strings)
-        scanned_from = "DEX 字符串"
-        for value in strings:
-            if value.startswith("android.permission.") and value not in permissions:
-                permissions.append(value)
-    findings: list[dict[str, Any]] = []
-    for level, category, patterns in SECURITY_PATTERN_GROUPS:
-        total = 0
-        examples: list[str] = []
-        for pattern, label in patterns:
-            count = len(re.findall(pattern, scan_text, re.I))
-            if count:
-                total += count
-                if label not in examples:
-                    examples.append(label)
-        if total:
-            findings.append({
-                "level": level,
-                "category": category,
-                "count": total,
-                "examples": examples[:5],
-            })
-    permission_findings = permission_findings_for(permissions)
-    urls: list[str] = []
-    for line in scan_text.splitlines() if "\n" in scan_text and len(scan_text) < 200_000 else [scan_text]:
-        for match in URL_PATTERN.finditer(line):
-            url = match.group(0).rstrip(".,;，。；")
-            if any(host in url.lower() for host in IGNORED_URL_HOSTS):
-                continue
-            if url not in urls:
-                urls.append(url[:300])
-            if len(urls) >= 10:
-                break
-        if len(urls) >= 10:
-            break
-    levels = [item["level"] for item in findings] + [item["level"] for item in permission_findings]
-    if "高" in levels:
-        risk_level = "高"
-    elif "中" in levels:
-        risk_level = "中"
-    elif "低" in levels:
-        risk_level = "低"
-    else:
-        risk_level = "未发现明显可疑项"
-    return {
-        "riskLevel": risk_level,
-        "scannedFrom": scanned_from,
-        "findings": findings,
-        "permissions": permission_findings,
-        "urls": urls,
-    }
-
-
-def format_security_report(report: dict[str, Any]) -> str:
-    lines = [f"- 风险等级：**{report.get('riskLevel', '未知')}**（扫描来源：{report.get('scannedFrom', '未知')}）"]
-    findings = report.get("findings") or []
-    if findings:
-        for item in findings:
-            examples = "、".join(str(value) for value in (item.get("examples") or [])[:4])
-            lines.append(f"- 【{item.get('level')}】{item.get('category')}：命中 {item.get('count')} 次（{examples}）")
-    else:
-        lines.append("- 危险 API 关键词：未命中")
-    permissions = report.get("permissions") or []
-    if permissions:
-        lines.append("- 敏感权限：")
-        for item in permissions[:15]:
-            lines.append(f"  - 【{item.get('level')}】{item.get('short')}：{item.get('reason')}")
-    else:
-        lines.append("- 敏感权限：未声明")
-    urls = report.get("urls") or []
-    if urls:
-        lines.append("- 代码中出现的链接：")
-        for url in urls[:8]:
-            lines.append(f"  - `{url}`")
-    lines.append("- 说明：静态检测基于源码/DEX 字符串关键词与 Manifest 权限，不能替代完整安全审计。")
-    return "\n".join(lines)
-
-
-def vt_error_message(response: requests.Response) -> str:
-    try:
-        data = response.json()
-        error = data.get("error") if isinstance(data, dict) else None
-        if isinstance(error, dict):
-            return str(error.get("message") or error.get("code") or "")
-        if isinstance(error, str):
-            return error
-    except ValueError:
-        pass
-    return response.text[:160]
-
-
-def _vt_request(method: str, url: str, api_key: str, *, timeout: int = 60, **kwargs: Any) -> requests.Response:
-    headers = {"x-apikey": api_key, "User-Agent": "ChatNotify-Module-Intake"}
-    for _ in range(4):
-        try:
-            response = requests.request(method, url, headers=headers, timeout=timeout, **kwargs)
-        except requests.RequestException as exc:
-            raise PublishError(f"VirusTotal 请求失败：{exc}") from exc
-        if response.status_code == 429:
-            try:
-                wait = int(response.headers.get("Retry-After", "60"))
-            except ValueError:
-                wait = 60
-            time.sleep(min(max(wait, 5), 90))
-            continue
-        return response
-    raise PublishError("VirusTotal 请求过于频繁，请稍后重试")
-
-
-def _vt_summarize(sha256: str, stats: Any, results: Any) -> dict[str, Any]:
-    clean_stats: dict[str, int] = {}
-    if isinstance(stats, dict):
-        for key, value in stats.items():
-            if isinstance(value, (int, float)) and not isinstance(value, bool):
-                clean_stats[str(key)] = int(value)
-    malicious_engines: list[str] = []
-    suspicious_engines: list[str] = []
-    if isinstance(results, dict):
-        for engine, info in results.items():
-            if not isinstance(info, dict):
-                continue
-            category = str(info.get("category") or "")
-            result = str(info.get("result") or "")
-            if category == "malicious":
-                malicious_engines.append(f"{engine}: {result or 'malicious'}")
-            elif category == "suspicious":
-                suspicious_engines.append(f"{engine}: {result or 'suspicious'}")
-    return {
-        "sha256": sha256,
-        "stats": clean_stats,
-        "total": sum(clean_stats.values()),
-        "malicious": clean_stats.get("malicious", 0),
-        "suspicious": clean_stats.get("suspicious", 0),
-        "maliciousEngines": malicious_engines[:10],
-        "suspiciousEngines": suspicious_engines[:10],
-        "link": f"https://www.virustotal.com/gui/file/{sha256}",
-    }
-
-
-def _vt_lookup(sha256: str, api_key: str) -> dict[str, Any] | None:
-    response = _vt_request("GET", f"{VIRUSTOTAL_API}/files/{sha256}", api_key)
-    if response.status_code in (401, 403):
-        raise PublishError("VirusTotal API Key 无效或没有权限，请检查 VIRUSTOTAL_API_KEY")
-    if response.status_code == 200:
-        try:
-            data = response.json().get("data", {})
-        except ValueError:
-            data = {}
-        attrs = data.get("attributes", {}) if isinstance(data, dict) else {}
-        if isinstance(attrs, dict) and isinstance(attrs.get("last_analysis_stats"), dict):
-            return _vt_summarize(sha256, attrs.get("last_analysis_stats"), attrs.get("last_analysis_results"))
-    return None
-
-
-def virustotal_scan(payload: bytes, filename: str) -> dict[str, Any]:
-    api_key = os.environ.get("VIRUSTOTAL_API_KEY", "").strip()
-    if not api_key:
-        raise PublishError("服务端未配置 VIRUSTOTAL_API_KEY，无法进行病毒扫描，已拒绝发布")
-    if len(payload) > 32 * 1024 * 1024:
-        raise PublishError("模块包超过 VirusTotal 直接上传的 32MB 上限，无法扫描")
-    sha256 = hashlib.sha256(payload).hexdigest()
-    cached = _vt_lookup(sha256, api_key)
-    if cached is not None:
-        cached["cached"] = True
-        return cached
-    response = _vt_request(
-        "POST",
-        f"{VIRUSTOTAL_API}/files",
-        api_key,
-        files={"file": (filename, payload)},
-        timeout=180,
-    )
-    if response.status_code in (401, 403):
-        raise PublishError("VirusTotal API Key 无效或没有权限，请检查 VIRUSTOTAL_API_KEY")
-    if response.status_code >= 400:
-        retry = _vt_lookup(sha256, api_key)
-        if retry is not None:
-            retry["cached"] = True
-            return retry
-        raise PublishError(f"VirusTotal 上传失败（HTTP {response.status_code}）：{vt_error_message(response)}")
-    try:
-        analysis_id = str(response.json().get("data", {}).get("id") or "")
-    except ValueError:
-        analysis_id = ""
-    if not analysis_id:
-        raise PublishError("VirusTotal 上传后没有返回分析 ID")
-    deadline = time.monotonic() + 360
-    wait = 15
-    while time.monotonic() < deadline:
-        time.sleep(min(wait, max(1.0, deadline - time.monotonic())))
-        wait = 20
-        poll = _vt_request("GET", f"{VIRUSTOTAL_API}/analyses/{quote(analysis_id, safe='')}", api_key)
-        if poll.status_code in (401, 403):
-            raise PublishError("VirusTotal API Key 无效或没有权限，请检查 VIRUSTOTAL_API_KEY")
-        if poll.status_code != 200:
-            continue
-        try:
-            attrs = poll.json().get("data", {}).get("attributes", {})
-        except ValueError:
-            continue
-        status = str(attrs.get("status") or "")
-        if status == "completed":
-            summary = _vt_summarize(sha256, attrs.get("stats"), attrs.get("results"))
-            summary["cached"] = False
-            return summary
-        if status in ("error", "failed"):
-            raise PublishError("VirusTotal 分析失败，请稍后重试")
-    fallback = _vt_lookup(sha256, api_key)
-    if fallback is not None:
-        fallback["cached"] = True
-        return fallback
-    raise PublishError("VirusTotal 扫描超时，请稍后重新触发")
-
-
-def format_vt_report(vt: dict[str, Any]) -> str:
-    stats = vt.get("stats") or {}
-    total = vt.get("total", 0)
-    lines = [
-        f"- 结果：**{vt.get('malicious', 0)} / {total} 个引擎报毒**，{vt.get('suspicious', 0)} 个可疑",
-        f"- SHA-256：`{vt.get('sha256', '')}`",
-        f"- 查看详情：{vt.get('link', '')}",
-    ]
-    if vt.get("maliciousEngines"):
-        lines.append("- 报毒引擎：")
-        for engine in vt["maliciousEngines"][:8]:
-            lines.append(f"  - {engine}")
-    if vt.get("suspiciousEngines"):
-        lines.append("- 可疑引擎：")
-        for engine in vt["suspiciousEngines"][:8]:
-            lines.append(f"  - {engine}")
-    return "\n".join(lines)
 
 
 def github_api(
@@ -1946,45 +1561,62 @@ def load_issue_context() -> dict[str, Any]:
     }
 
 
-def github_comment_approved(issue: dict[str, Any]) -> bool:
+def github_actor_is_owner(login: Any) -> bool:
+    return str(login or "").strip() == OWNER_LOGIN
+
+
+def github_owner_decision(issue: dict[str, Any]) -> str | None:
+    event = os.environ.get("GITHUB_EVENT_NAME", "").strip()
+    action = os.environ.get("GITHUB_EVENT_ACTION", "").strip()
+    actor = os.environ.get("ACTOR", "").strip()
+    if not github_actor_is_owner(actor):
+        return None
     labels = issue.get("labels") or []
-    for label in labels:
-        if isinstance(label, dict) and str(label.get("name") or "").strip() == APPROVAL_LABEL:
-            return True
-    if os.environ.get("GITHUB_EVENT_NAME") != "issue_comment":
-        return False
-    comment_id = os.environ.get("GITHUB_COMMENT_ID", "").strip()
-    if not comment_id:
-        return False
-    response = github_api("GET", f"issues/comments/{comment_id}")
-    if response is None or response.status_code != 200:
-        return False
-    data = response.json()
-    if not isinstance(data, dict):
-        return False
-    association = str(data.get("author_association") or "")
-    body = str(data.get("body") or "")
-    return association in ("OWNER", "COLLABORATOR", "MEMBER") and bool(
-        re.search(r"(?:^|\s)/(?:通过|approve)(?=\s|$)", body)
-    )
+    label_names = {
+        str(label.get("name") or "").strip()
+        for label in labels
+        if isinstance(label, dict)
+    }
+    if event == "issue_comment":
+        comment_id = os.environ.get("GITHUB_COMMENT_ID", "").strip()
+        if not comment_id:
+            return None
+        response = github_api("GET", f"issues/comments/{comment_id}")
+        if response is None or response.status_code != 200:
+            return None
+        data = response.json()
+        if not isinstance(data, dict):
+            return None
+        login = (data.get("user") or {}).get("login")
+        if not github_actor_is_owner(login):
+            return None
+        body = str(data.get("body") or "")
+        if re.search(r"(?:^|\s)/(?:驳回|reject)(?=\s|$)", body):
+            return "reject"
+        if re.search(r"(?:^|\s)/(?:通过|approve)(?=\s|$)", body):
+            return "approve"
+        return None
+    if event == "issues" and action == "labeled" and APPROVAL_LABEL in label_names:
+        return "approve"
+    return None
 
 
-def ensure_approval_label() -> None:
-    encoded = quote(APPROVAL_LABEL, safe="")
+def ensure_label(name: str, color: str, description: str) -> None:
+    encoded = quote(name, safe="")
     response = github_api("GET", f"labels/{encoded}")
     if response is not None and response.status_code == 404:
         github_api(
             "POST",
             "labels",
-            json_body={"name": APPROVAL_LABEL, "color": "0E8A16", "description": "审核通过后发布扩展模块"},
+            json_body={"name": name, "color": color, "description": description},
         )
 
 
-def remove_approval_label() -> None:
+def remove_label(name: str) -> None:
     issue = os.environ.get("ISSUE_NUMBER", "").strip()
     if not issue:
         return
-    github_api("DELETE", f"issues/{issue}/labels/{quote(APPROVAL_LABEL, safe='')}")
+    github_api("DELETE", f"issues/{issue}/labels/{quote(name, safe='')}")
 
 
 def github_post_review(body: str) -> None:
@@ -2018,18 +1650,18 @@ def github_post_review(body: str) -> None:
         print("GitHub review comment failed", file=sys.stderr)
 
 
-def github_close_issue() -> None:
+def github_close_issue(reason: str = "completed") -> None:
     issue = os.environ.get("ISSUE_NUMBER", "").strip()
     if not issue:
         return
     github_api(
         "PATCH",
         f"issues/{issue}",
-        json_body={"state": "closed", "state_reason": "completed"},
+        json_body={"state": "closed", "state_reason": reason},
     )
 
 
-def format_pending_review(meta: dict[str, Any], security: dict[str, Any], vt: dict[str, Any], uploader: str) -> str:
+def format_pending_review(meta: dict[str, Any], uploader: str) -> str:
     scope = "、".join(str(item) for item in (meta.get("scope") or [])) or "未填写"
     return (
         "## 模块待审核\n\n"
@@ -2038,17 +1670,13 @@ def format_pending_review(meta: dict[str, Any], security: dict[str, Any], vt: di
         f"- 入口：`{meta.get('entry')}`\n"
         f"- 作用域：{scope}\n"
         f"- 上传者：{uploader or '未知'}\n\n"
-        "### 病毒扫描（VirusTotal）\n\n"
-        f"{format_vt_report(vt)}\n\n"
-        "### 危险代码静态检测\n\n"
-        f"{format_security_report(security)}\n\n"
         "### 审核发布\n\n"
-        f"当前未发布。请仓库管理员确认上面的检测结果后，在本 Issue 回复 `/通过`（或 `/approve`），"
-        f"或给本 Issue 添加 `{APPROVAL_LABEL}` 标签，机器人会重新校验并发布到测试版。"
+        f"当前未发布。请管理员在「对话通知 → 扩展模块 → 测试版 → 审核」操作，"
+        f"或在本 Issue 回复 `/通过` 或 `/驳回`；仅 GitHub 账号 `{OWNER_LOGIN}` 的指令生效。"
     )
 
 
-def format_final_success(result: dict[str, Any], security: dict[str, Any], vt: dict[str, Any]) -> str:
+def format_final_success(result: dict[str, Any]) -> str:
     return (
         "## 模块发布成功\n\n"
         f"- 模块：{result['name']}（`{result['id']}`）\n"
@@ -2056,10 +1684,14 @@ def format_final_success(result: dict[str, Any], security: dict[str, Any], vt: d
         f"- 大小：{result['size']} 字节\n"
         f"- MD5：`{result['md5']}`\n"
         f"- 测试版包：{result['downloadUrl']}\n\n"
-        "### 安全检测\n\n"
-        f"- VirusTotal：{vt.get('malicious', 0)} / {vt.get('total', 0)} 个引擎报毒，{vt.get('suspicious', 0)} 个可疑\n"
-        f"- 静态检测风险等级：**{security.get('riskLevel', '未知')}**\n\n"
-        "已通过人工审核并回读线上索引和模块包校验通过。回到「对话通知 → 扩展模块 → 测试版」下拉刷新即可看到。"
+        "已通过管理员审核并回读线上索引和模块包校验通过。回到「对话通知 → 扩展模块 → 测试版」下拉刷新即可看到。"
+    )
+
+
+def format_rejected() -> str:
+    return (
+        "## 模块已驳回\n\n"
+        f"管理员 @{OWNER_LOGIN} 已驳回本次上传，不会发布到测试版。修改后可重新提交上传 Issue。"
     )
 
 
@@ -2076,6 +1708,14 @@ def main() -> int:
     package_path = os.environ.get("MODULE_PACKAGE_PATH", "")
     try:
         issue_context = load_issue_context()
+        decision = github_owner_decision(issue_context)
+        if decision == "reject":
+            ensure_label(REJECT_LABEL, "CF222E", "管理员驳回的上传模块")
+            remove_label(APPROVAL_LABEL)
+            github_post_review(format_rejected())
+            github_close_issue("not_planned")
+            print(json.dumps({"rejected": True}, ensure_ascii=False))
+            return 0
         issue_body = str(issue_context.get("body") or os.environ.get("ISSUE_BODY", ""))
         author = str((issue_context.get("user") or {}).get("login") or os.environ.get("ISSUE_AUTHOR", ""))
         if author:
@@ -2102,7 +1742,6 @@ def main() -> int:
                 raise PublishError(last_error)
         apply_form_metadata(meta, issue_body)
         validate_meta(meta)
-        security = scan_security(meta, dex)
         canonical = build_canonical_package(meta, dex)
         if os.environ.get("DRY_RUN", "") == "1":
             print(json.dumps({
@@ -2121,38 +1760,25 @@ def main() -> int:
                 "devices": meta.get("devices"),
                 "scopeVersions": meta.get("scopeVersions"),
                 "uploader": meta.get("uploader", ""),
-                "security": security,
             }, ensure_ascii=False))
             return 0
-        ensure_approval_label()
-        vt = virustotal_scan(canonical, f"{meta['id']}.zip")
-        if vt.get("malicious", 0) > 0:
-            remove_approval_label()
-            engines = "、".join(vt.get("maliciousEngines") or [])
-            raise PublishError(
-                f"VirusTotal 检测到 {vt.get('malicious')} 个引擎报毒，已阻止发布"
-                + (f"：{engines}" if engines else "")
-            )
-        if not github_comment_approved(issue_context):
-            github_post_review(format_pending_review(meta, security, vt, author))
+        if decision != "approve":
+            ensure_label(APPROVAL_LABEL, "0E8A16", "审核通过后发布扩展模块")
+            github_post_review(format_pending_review(meta, author))
             print(json.dumps({
                 "pendingReview": True,
                 "id": meta["id"],
                 "name": meta["name"],
                 "version": meta["version"],
                 "versionCode": meta["versionCode"],
-                "security": security,
-                "virustotal": vt,
             }, ensure_ascii=False))
             return 0
-        approved = True
         try:
             result = publish(meta, dex, changelog)
         finally:
-            if approved:
-                remove_approval_label()
-        github_post_review(format_final_success(result, security, vt))
-        github_close_issue()
+            remove_label(APPROVAL_LABEL)
+        github_post_review(format_final_success(result))
+        github_close_issue("completed")
         print(json.dumps(result, ensure_ascii=False))
         return 0
     except PublishError as exc:
