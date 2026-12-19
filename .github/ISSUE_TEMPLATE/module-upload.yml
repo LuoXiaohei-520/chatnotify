@@ -1,5 +1,5 @@
 name: 上传扩展模块
-description: 上传模块源码 zip 或编译好的 APK，自动构建并发布到测试版仓库
+description: 上传模块源码 zip 或 APK，自动构建、安全扫描并等待管理员审核发布
 title: "[模块上传] "
 body:
   - type: markdown
@@ -7,7 +7,7 @@ body:
       value: |
         把模块源码 zip 或编译好的 APK 传到「模块包」即可：模块名称、介绍、版本、入口会自动读取，不用自己准备 module.json 和 classes.dex。
 
-        源码 zip 需包含 Java 源码和 AndroidManifest.xml，机器人会自动编译适配并发布。别删标题开头的「[模块上传]」，填好下面几栏后点「Create」。成功后回 App 刷新「测试版」。
+        源码 zip 需包含 Java 源码和 AndroidManifest.xml，机器人会自动编译、做 VirusTotal 病毒扫描和危险代码静态检测。检测结果会评论在本 Issue；管理员回复 `/通过` 或添加 `通过` 标签后才会发布到测试版，避免恶意代码直接上线。
   - type: textarea
     id: package
     attributes:
