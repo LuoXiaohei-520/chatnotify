@@ -49,3 +49,10 @@ jobs:
           GITHUB_COMMENT_ID: ${{ github.event.comment.id }}
           ACTOR: ${{ github.event.sender.login }}
         run: python scripts/module-upload/publish_module.py
+      - name: 同步公开审核列表
+        if: always()
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: python scripts/module-upload/sync_review_index.py
