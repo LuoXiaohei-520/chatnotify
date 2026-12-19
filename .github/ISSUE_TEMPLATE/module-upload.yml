@@ -5,55 +5,30 @@ body:
   - type: markdown
     attributes:
       value: |
-        ## 先准备好模块压缩包
+        ## 上传前准备
 
-        这个页面用来把你做好的扩展模块发到「测试版」仓库。发布成功后，在 App 的「扩展模块 → 测试版」里就能看到。
+        把模块打成 `.zip`：打开后第一层要直接有 `module.json` 和 `classes.dex`，不要套文件夹，不超过 20MB；版本号要比上一版大，第一次可以写 1。模块编号只能用字母、数字、`_` 和 `-`，以后不要改。
 
-        上传前先把模块打成一个 `.zip` 压缩包，注意这几件事：
+        ## 填写方法
 
-        1. 压缩包打开后的第一层要能直接看到 `module.json` 和 `classes.dex`，不要再套一层文件夹。`module.json` 写的是模块资料（模块编号、名字、版本号、更新说明等），`classes.dex` 是编译好的模块代码。
-        2. 压缩包不能超过 20MB。
-        3. 模块编号只能用英文字母、数字、下划线和短横线，不能用中文和空格；这个编号以后不要随便改。
-        4. 版本号要比上一版大，第一次发布可以写 1。如果版本号没有变大，正式版不会被覆盖。
-
-        ## 开发者信息可以在这里填
-
-        下面有「开发者」「开发者关注链接」「支持的系统版本」三栏，填了会直接显示在模块详情页：
-
-        - 「开发者」写作者名字或昵称，例如「陈破孩」。
-        - 「开发者关注链接」写你的个人主页链接，要带 `https://`，例如酷安个人主页或 GitHub 主页。填了以后，别人在模块详情页点「前往关注」就会打开这个链接；有多个链接时用空格隔开。
-        - 「支持的系统版本」写这个模块能用的系统，例如「OriginOS 7」；有多个版本时用顿号或逗号隔开。
-
-        这三栏不填也可以。不填的时候，系统会从模块包里的 `module.json` 找 `author`、`authorLinks`、`systems` 这几项；找得到就用，找不到就留空，不影响上传。
-
-        ## 这个页面怎么填
-
-        打开后，页面上应该能看到「模块包」「开发者」「开发者关注链接」「支持的系统版本」「更新日志」这几栏；如果只看到一块空白的大输入框，说明页面还没加载好，刷新一下就行。
-
-        1. 先登录 GitHub。最上面的标题已经填好了，不要删掉开头的「[模块上传]」，后面的模块名可以改成你自己的模块名。
-        2. 找到下面「模块包」这一栏，点输入框下面的回形针图标选择 zip（电脑上也可以直接把 zip 拖进去）。手机下载的文件一般在「文件管理 → 下载」里。上传完成后，输入框里会多出一行以 `https://github.com/user-attachments/` 开头的链接，这行要留着，不要删。
-        3. 「开发者」写作者的名字或昵称，会显示在 App 的模块详情页里。不填时会从模块包里的 `module.json` 读取 `author`，读不到就留空。
-        4. 「开发者关注链接」写开发者的个人主页链接，要带 `https://`；填了以后模块详情页会出现「前往关注」按钮。不填时会从模块包里的 `module.json` 读取 `authorLinks`，读不到就留空。
-        5. 「支持的系统版本」写这个模块支持哪些系统，比如 `OriginOS 7`；支持多个就用逗号分开，比如 `OriginOS 6, OriginOS 7`。不填时会先看模块包里的 `module.json` 有没有写 `systems`，有就用里面的；没有就留空。
-        6. 「更新日志」写这次改了什么，一行写一条，用户更新模块时能看到，例如「新增充电提示样式」「修复通知图标不显示」。不写也可以。
-        7. 拉到页面最下面，点绿色「Create」按钮提交。
-
-        ## 提交之后
-
-        等 1～2 分钟，这个页面下面会自动回复处理结果。成功会显示「模块发布成功」并自动关闭；失败会写清楚哪里有问题，按提示改好压缩包或页面内容后重新提交就行。发布成功后回到 App 的「扩展模块 → 测试版」，点右下角刷新就能看到。
+        1. 标题开头的「[模块上传]」不要删。
+        2. 「模块包」栏点回形针选 zip（电脑可直接拖入），上传完成后出现的 `github.com` 链接不要删。
+        3. 「开发者」填作者昵称；「开发者关注链接」填个人主页链接，以 `https://` 开头，多个用空格隔开，填了详情页会出现「前往关注」；「支持的系统版本」填例如 `OriginOS 7`，多个用逗号隔开。这三栏不填也可以，会从 `module.json` 的 `author`、`authorLinks`、`systems` 读取，读不到就留空。
+        4. 「更新日志」一行一条；不填也可以。
+        5. 点最下面的「Create」提交，等 1～2 分钟看页面回复。成功后回 App 的「扩展模块 → 测试版」点右下角刷新。
   - type: textarea
     id: package
     attributes:
       label: 模块包
-      description: 点输入框下面的回形针图标选择 zip 压缩包，电脑上也可以直接把文件拖进来。上传完成后会出现一行 github.com 的链接，不要删掉。注意：压缩包第一层要直接有 module.json 和 classes.dex。
-      placeholder: 点输入框下面的回形针图标选择 zip；等上传完成、输入框里出现链接后，再继续填下面的内容。
+      description: 点回形针图标选 zip（电脑可拖入）；上传完出现 github.com 链接后不要删。压缩包第一层要直接有 module.json 和 classes.dex。
+      placeholder: 点这里添加 zip，上传完成后出现链接再继续下面。
     validations:
       required: true
   - type: input
     id: developer
     attributes:
       label: 开发者
-      description: 写模块作者的名字或昵称，会显示在模块详情页。不填时会从模块包里的 module.json 读取 author，读不到就留空，不影响发布。
+      description: 作者名字或昵称；不填会从 module.json 的 author 读取，读不到就留空。
       placeholder: 例如：陈破孩
     validations:
       required: false
@@ -61,7 +36,7 @@ body:
     id: author_link
     attributes:
       label: 开发者关注链接
-      description: 写开发者的个人主页链接，要带 https://；填了以后模块详情页会出现「前往关注」按钮，有多个链接时用空格隔开。不填时会从模块包里的 module.json 读取 authorLinks，读不到就留空。
+      description: 个人主页链接，以 https:// 开头，多个用空格隔开；填了详情页会出现「前往关注」。不填会从 module.json 的 authorLinks 读取。
       placeholder: 例如：https://www.coolapk.com/u/912067
     validations:
       required: false
@@ -69,15 +44,15 @@ body:
     id: systems
     attributes:
       label: 支持的系统版本
-      description: 写模块支持的系统，比如 OriginOS 7；支持多个就用逗号分开，比如 OriginOS 6, OriginOS 7。不填时会先读取模块包 module.json 里的 systems，读不到就留空，不会影响发布。
-      placeholder: 例如：OriginOS 7（多个用逗号分开）
+      description: 例如 OriginOS 7，多个用逗号隔开；不填会从 module.json 的 systems 读取，读不到就留空。
+      placeholder: 例如：OriginOS 7
     validations:
       required: false
   - type: textarea
     id: changelog
     attributes:
       label: 更新日志
-      description: 写这次改了什么，一行一条。不填也可以，不填时会使用模块包里写好的更新说明；没有的话会自动生成一句。
+      description: 一行一条；不填也可以。
       placeholder: |
         例如：
         新增充电提示样式
