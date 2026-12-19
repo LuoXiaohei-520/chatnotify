@@ -1,11 +1,12 @@
 name: 上传扩展模块
-description: 上传模块源码 zip 或 APK，等待管理员审核发布
+description: 上传模块源码 zip 或 APK，自动查杀并发布到测试版
 title: "[模块上传] "
 body:
   - type: markdown
     attributes:
       value: |
         把编译好的 APK 或源码 zip 传到「模块包」即可，然后下方的各种模块信息建议也填写上。上面的“［模块上传］”请不要动它！
+        提交后会自动校验、查杀病毒并发布到测试版，无需等待人工审核。
   - type: textarea
     id: package
     attributes:

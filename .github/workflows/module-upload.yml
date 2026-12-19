@@ -2,9 +2,7 @@ name: 自动发布扩展模块
 
 on:
   issues:
-    types: [opened, edited, labeled]
-  issue_comment:
-    types: [created]
+    types: [opened, edited]
 
 permissions:
   contents: read
@@ -16,14 +14,7 @@ concurrency:
 
 jobs:
   publish:
-    if: >-
-      github.event.issue.state == 'open' &&
-      startsWith(github.event.issue.title, '[模块上传]') &&
-      (
-        (github.event_name == 'issues' && github.event.action != 'labeled') ||
-        (github.event_name == 'issues' && github.event.action == 'labeled' && github.event.label.name == '通过' && github.event.sender.login == 'LuoXiaohei-520') ||
-        (github.event_name == 'issue_comment' && github.event.comment.user.login == 'LuoXiaohei-520' && (contains(github.event.comment.body, '/通过') || contains(github.event.comment.body, '/驳回') || contains(github.event.comment.body, '/approve') || contains(github.event.comment.body, '/reject')))
-      )
+    if: github.event.issue.state == 'open' && startsWith(github.event.issue.title, '[模块上传]')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -36,7 +27,7 @@ jobs:
           python-version: "3.12"
       - name: 安装依赖
         run: python -m pip install --disable-pip-version-check requests
-      - name: 校验并发布到测试版仓库
+      - name: 自动查杀并发布到测试版仓库
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -44,16 +35,5 @@ jobs:
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           ISSUE_BODY: ${{ github.event.issue.body }}
           ISSUE_AUTHOR: ${{ github.event.issue.user.login }}
-          GITHUB_EVENT_NAME: ${{ github.event_name }}
-          GITHUB_EVENT_ACTION: ${{ github.event.action }}
-          GITHUB_COMMENT_ID: ${{ github.event.comment.id }}
-          ACTOR: ${{ github.event.sender.login }}
-        run: python scripts/module-upload/publish_module.py
-      - name: 同步公开审核列表
-        if: always()
-        env:
-          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
           VIRUSTOTAL_API_KEY: ${{ secrets.VIRUSTOTAL_API_KEY }}
-        run: python scripts/module-upload/sync_review_index.py
+        run: python scripts/module-upload/auto_publish_module.py

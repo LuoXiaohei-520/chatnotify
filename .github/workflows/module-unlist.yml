@@ -1,0 +1,34 @@
+name: 下架扩展模块
+
+on:
+  issues:
+    types: [opened, edited]
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: module-unlist-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  unlist:
+    if: github.event.issue.state == 'open' && startsWith(github.event.issue.title, '[模块下架]')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 安装依赖
+        run: python -m pip install --disable-pip-version-check requests
+      - name: 校验管理员账号并下架模块
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ACTOR: ${{ github.event.sender.login }}
+        run: python scripts/module-upload/unlist_module.py

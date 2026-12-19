@@ -1,0 +1,33 @@
+name: 验证管理员账号
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  verify:
+    if: startsWith(github.event.issue.title, '[管理员验证]')
+    runs-on: ubuntu-latest
+    steps:
+      - name: 核对账号并标记结果
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          ISSUE: ${{ github.event.issue.number }}
+          AUTHOR: ${{ github.event.issue.user.login }}
+        run: |
+          if [ "$AUTHOR" = "LuoXiaohei-520" ]; then
+            gh label create "管理员已验证" --repo "$REPO" --color 0E8A16 --description "管理员身份验证通过" 2>/dev/null || true
+            gh issue edit "$ISSUE" --repo "$REPO" --add-label "管理员已验证"
+            gh issue comment "$ISSUE" --repo "$REPO" --body "验证通过：已确认提交账号 @$AUTHOR 为管理员本人。"
+            gh issue close "$ISSUE" --repo "$REPO" --reason completed
+          else
+            gh label create "验证失败" --repo "$REPO" --color CF222E --description "管理员身份验证失败" 2>/dev/null || true
+            gh issue edit "$ISSUE" --repo "$REPO" --add-label "验证失败" || true
+            gh issue comment "$ISSUE" --repo "$REPO" --body "验证失败：提交账号 @$AUTHOR 不是管理员 @LuoXiaohei-520。"
+            gh issue close "$ISSUE" --repo "$REPO" --reason "not planned"
+          fi
