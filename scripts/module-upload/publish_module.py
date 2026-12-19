@@ -179,6 +179,11 @@ def apply_form_metadata(meta: dict[str, Any], issue_body: str) -> None:
     existing_links = normalize_author_links(meta.get("authorLinks"))
     meta["authorLinks"] = parse_author_links(issue_section(issue_body, "开发者关注链接"), meta["author"], existing_links)
     meta["systems"] = parse_systems(clean_issue_text(issue_section(issue_body, "支持的系统版本"))) or existing_systems(meta)
+    uploader = clean_issue_text(os.environ.get("ISSUE_AUTHOR", ""))
+    if uploader:
+        meta["uploader"] = uploader
+    elif isinstance(meta.get("uploader"), str):
+        meta["uploader"] = meta["uploader"].strip()
 
 
 def extract_attachment_urls(body: str) -> list[str]:
@@ -280,6 +285,10 @@ def validate_meta(meta: dict[str, Any]) -> None:
             for item in links
         ):
             raise PublishError("module.json 的 authorLinks 格式不正确")
+    if "uploader" in meta:
+        uploader = meta.get("uploader")
+        if not isinstance(uploader, str) or len(uploader) > 100:
+            raise PublishError("module.json 的 uploader 必须是不超过 100 字的字符串")
 
 
 def build_canonical_package(meta: dict[str, Any], dex: bytes) -> bytes:
@@ -534,6 +543,7 @@ def main() -> int:
                 "author": meta.get("author"),
                 "authorLinks": meta.get("authorLinks"),
                 "systems": meta.get("systems"),
+                "uploader": meta.get("uploader", ""),
             }, ensure_ascii=False))
             return 0
         result = publish(meta, dex, changelog)
