@@ -68,7 +68,7 @@ def normalize_changelog(text: str) -> str:
     return "\n".join(f"{index}. {line}" for index, line in enumerate(lines, 1))
 
 
-def parse_systems(text: str) -> list[str]:
+def parse_list(text: str) -> list[str]:
     values: list[str] = []
     for part in re.split(r"[,，、;；\n]+", text):
         value = part.strip()
@@ -163,13 +163,13 @@ def parse_author_links(text: str, author: str, existing: list[dict[str, str]]) -
     return links
 
 
-def existing_systems(meta: dict[str, Any]) -> list[str]:
-    systems = meta.get("systems")
-    if isinstance(systems, list):
-        values = [item.strip() for item in systems if isinstance(item, str) and item.strip()]
-        if values:
-            return values
-    single = meta.get("system")
+def existing_list(meta: dict[str, Any], key: str, legacy_key: str | None = None) -> list[str]:
+    values = meta.get(key)
+    if isinstance(values, list):
+        cleaned = [item.strip() for item in values if isinstance(item, str) and item.strip()]
+        if cleaned:
+            return cleaned
+    single = meta.get(legacy_key) if legacy_key else None
     return [single.strip()] if isinstance(single, str) and single.strip() else []
 
 
@@ -184,7 +184,13 @@ def apply_form_metadata(meta: dict[str, Any], issue_body: str) -> None:
 
     existing_links = normalize_author_links(meta.get("authorLinks"))
     meta["authorLinks"] = parse_author_links(issue_section(issue_body, "开发者关注链接"), meta["author"], existing_links)
-    meta["systems"] = parse_systems(clean_issue_text(issue_section(issue_body, "支持的系统版本"))) or existing_systems(meta)
+    for heading, key, legacy_key in (
+        ("支持的系统版本", "systems", "system"),
+        ("支持的机型", "devices", None),
+        ("支持的作用域版本", "scopeVersions", None),
+    ):
+        parsed = parse_list(clean_issue_text(issue_section(issue_body, heading)))
+        meta[key] = parsed or existing_list(meta, key, legacy_key)
     uploader = clean_issue_text(os.environ.get("ISSUE_AUTHOR", ""))
     if uploader:
         meta["uploader"] = uploader
@@ -531,6 +537,8 @@ def apk_to_package(apk_bytes: bytes) -> tuple[dict[str, Any], bytes]:
     meta.setdefault("author", "")
     meta.setdefault("authorLinks", [])
     meta.setdefault("systems", [])
+    meta.setdefault("devices", [])
+    meta.setdefault("scopeVersions", [])
     validate_meta(meta)
     return meta, dex
 
@@ -603,10 +611,11 @@ def validate_meta(meta: dict[str, Any]) -> None:
         raise PublishError("module.json 的 settings 必须是数组")
     if "pages" in meta and not isinstance(meta["pages"], list):
         raise PublishError("module.json 的 pages 必须是数组")
-    if "systems" in meta:
-        systems = meta.get("systems")
-        if not isinstance(systems, list) or any(not isinstance(item, str) or not item.strip() for item in systems):
-            raise PublishError("module.json 的 systems 必须是字符串数组")
+    for key in ("systems", "devices", "scopeVersions"):
+        if key in meta:
+            values = meta.get(key)
+            if not isinstance(values, list) or any(not isinstance(item, str) or not item.strip() for item in values):
+                raise PublishError(f"module.json 的 {key} 必须是字符串数组")
     if "authorLinks" in meta:
         links = meta.get("authorLinks")
         if not isinstance(links, list) or any(
@@ -875,6 +884,8 @@ def main() -> int:
                 "author": meta.get("author"),
                 "authorLinks": meta.get("authorLinks"),
                 "systems": meta.get("systems"),
+                "devices": meta.get("devices"),
+                "scopeVersions": meta.get("scopeVersions"),
                 "uploader": meta.get("uploader", ""),
             }, ensure_ascii=False))
             return 0
