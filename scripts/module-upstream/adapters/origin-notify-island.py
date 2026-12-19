@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""OriginOS-Notify-Island 适配器：取上游源码，替换为宿主 ChatNotifyPlugin 入口并编译。"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import re
+import sys
+import tempfile
+import time
+import zipfile
+from pathlib import Path
+
+import requests
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import _common as common  # noqa: E402
+
+EXCLUDE = {"App.java", "MainActivity.java", "ModuleMain.java", "CoffeeQrSaver.java"}
+
+
+def find_java_root(root: Path) -> Path | None:
+    direct = root / "notify-island/app/src/main/java/com/joelau/notifyisland"
+    if direct.is_dir():
+        return direct
+    for candidate in root.rglob("com/joelau/notifyisland"):
+        if candidate.is_dir() and any(candidate.glob("*.java")):
+            return candidate
+    return None
+
+
+def fetch_release_source(root: Path) -> Path | None:
+    if find_java_root(root):
+        return root
+    try:
+        assets = json.loads(os.environ.get("UPSTREAM_ASSETS_JSON", "[]") or "[]")
+    except ValueError:
+        assets = []
+    for asset in assets:
+        name = str(asset.get("name") or "")
+        url = str(asset.get("url") or "")
+        if not name.lower().endswith(".zip") or not url:
+            continue
+        response = requests.get(url, timeout=120, headers={"User-Agent": "ChatNotify-Upstream-Sync"})
+        if response.status_code != 200:
+            continue
+        target = root / "_release_asset"
+        target.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+            archive.extractall(target)
+        if find_java_root(target):
+            return target
+    return None
+
+
+def main() -> int:
+    tag = os.environ.get("UPSTREAM_TAG", "").strip()
+    version = common.clean_version(tag)
+    if not version:
+        raise RuntimeError("缺少 UPSTREAM_TAG")
+    root = Path(os.environ["UPSTREAM_DIR"])
+    source_root = fetch_release_source(root)
+    if source_root is None:
+        raise RuntimeError("上游 tag 源码包只有说明文件，且 Release 资产里没有可用源码 zip")
+    java_root = find_java_root(source_root)
+    assert java_root is not None
+    with tempfile.TemporaryDirectory(prefix="notify-island-adapter-") as temp:
+        work = Path(temp)
+        src = work / "src/com/joelau/notifyisland"
+        src.mkdir(parents=True)
+        for path in sorted(java_root.glob("*.java")):
+            if path.name in EXCLUDE:
+                continue
+            text = path.read_text(encoding="utf-8")
+            text = re.sub(r"\bModuleMain\b", "HostModule", text)
+            (src / path.name).write_text(text, encoding="utf-8")
+        helpers = work / "helpers"
+        helpers.mkdir(parents=True)
+        base = os.environ.get(
+            "ADAPTER_SNAPSHOT_BASE",
+            "https://gitee.com/LuoXiaohei520/chatnotify-modules-beta/raw/master/adapters-src",
+        ).rstrip("/")
+        helper_zip = requests.get(f"{base}/notify-island-helpers.zip", timeout=60,
+                                  params={"t": int(time.time() * 1000)})
+        if helper_zip.status_code != 200:
+            raise RuntimeError(f"读取宿主别名适配模板失败：HTTP {helper_zip.status_code}")
+        with zipfile.ZipFile(io.BytesIO(helper_zip.content)) as archive:
+            archive.extractall(helpers)
+        for name in ("HostModule.java", "Prefs.java", "NotifyIslandPlugin.java"):
+            (src / name).write_text((helpers / name).read_text(encoding="utf-8"), encoding="utf-8")
+        api = work / "api"
+        common.copy_plugin_api(api)
+        meta = common.base_meta()
+        meta = common.write_meta(meta, version, f"1. 同步上游 OriginOS-Notify-Island {version}。")
+        desc = str(meta.get("description") or "")
+        if "点击消息岛直接打开小窗" not in desc:
+            meta["description"] = desc + " 新增点击消息岛直接打开小窗开关。"
+        settings = meta.get("settings") if isinstance(meta.get("settings"), list) else []
+        if not any(isinstance(item, dict) and item.get("key") == "notify_click_small_window" for item in settings):
+            entry = {
+                "key": "notify_click_small_window", "type": "switch", "section": "消息岛样式",
+                "title": "点击打开小窗",
+                "summary": "开启后点击消息岛直接以小窗打开应用；关闭后按原逻辑进入应用。",
+                "default": False,
+            }
+            index = next((i for i, item in enumerate(settings)
+                          if isinstance(item, dict) and item.get("section") == "消息岛样式"), len(settings))
+            settings.insert(index, entry)
+            meta["settings"] = settings
+        common.build_java_module([work / "src"], api, meta, os.environ["OUTPUT_ZIP"])
+    print(f"[origin-notify-island] {version}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

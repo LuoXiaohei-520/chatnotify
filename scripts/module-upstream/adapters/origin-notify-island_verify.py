@@ -1,0 +1,25 @@
+#!/usr/bin/env python3
+"""逐项校验 OriginOS-Notify-Island 模块包：入口、核心类、设置与新增小窗开关。"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import _common as common  # noqa: E402
+
+common.verify_package(
+    "origin-notify-island",
+    "com.joelau.notifyisland.NotifyIslandPlugin",
+    [
+        b"Lcom/joelau/notifyisland/NotifyIslandPlugin;",
+        b"Lcom/joelau/notifyisland/SourceBridge;",
+        b"Lcom/joelau/notifyisland/IslandHost;",
+        b"Lcom/joelau/notifyisland/NativeHeadsUpGuard;",
+        b"notify island source ready",
+        b"notify island host hook ready",
+    ],
+    ["notify_enabled", "notify_click_small_window"],
+)
