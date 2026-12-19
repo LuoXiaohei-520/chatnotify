@@ -1,34 +1,34 @@
 name: 上传扩展模块
-description: 上传编译好的模块 APK，自动打包并发布到测试版仓库
+description: 上传模块源码 zip 或编译好的 APK，自动构建并发布到测试版仓库
 title: "[模块上传] "
 body:
   - type: markdown
     attributes:
       value: |
-        把模块编译成 APK 即可：模块名称、介绍、版本、入口会自动读取，不用自己准备 module.json 和 classes.dex。
+        把模块源码 zip 或编译好的 APK 传到「模块包」即可：模块名称、介绍、版本、入口会自动读取，不用自己准备 module.json 和 classes.dex。
 
-        把 APK（或含 APK 的 zip）传到「模块包」，别删标题开头的「[模块上传]」，填好下面几栏后点「Create」。成功后回 App 刷新「测试版」。源码 zip 不能直接发布。
+        源码 zip 需包含 Java 源码和 AndroidManifest.xml，机器人会自动编译适配并发布。别删标题开头的「[模块上传]」，填好下面几栏后点「Create」。成功后回 App 刷新「测试版」。
   - type: textarea
     id: package
     attributes:
       label: 模块包
-      description: 点回形针选编译好的 APK，或把 APK 打进 zip 上传；上传完保留 github.com 链接。
-      placeholder: 点这里添加 APK 或 zip，上传完成后出现链接再继续下面。
+      description: 选择源码 zip（含 Java 源码和 AndroidManifest.xml）、编译好的 APK，或含 APK 的 zip；上传完保留 github.com 链接。
+      placeholder: 点这里添加源码 zip 或 APK，上传完成后出现链接再继续下面。
     validations:
       required: true
   - type: input
     id: module_name
     attributes:
       label: 模块名称
-      description: 选填；不填读取 APK 的应用名或 module.json 的 name。
-      placeholder: 例如：GameShoulderUnlock
+      description: 选填；不填读取源码/APK 的应用名或 module.json 的 name。
+      placeholder: 例如：iQOO游戏肩键解锁模块
     validations:
       required: false
   - type: textarea
     id: module_intro
     attributes:
       label: 模块介绍
-      description: 选填；会显示在模块列表和详情页，不填读取 APK 或 module.json 的 description。
+      description: 选填；会显示在模块列表和详情页，不填读取源码/APK 或 module.json 的 description。
       placeholder: 例如：解锁游戏肩键，支持自定义触发方式。
     validations:
       required: false
@@ -36,8 +36,8 @@ body:
     id: developer
     attributes:
       label: 开发者
-      description: 选填；不填读取 APK 或 module.json 的 author，没有就留空。
-      placeholder: 例如：罗小黑
+      description: 选填；不填读取源码/APK 或 module.json 的 author，没有就留空。
+      placeholder: 例如：小芳数码
     validations:
       required: false
   - type: input
@@ -61,15 +61,15 @@ body:
     attributes:
       label: 支持的机型
       description: 选填；例如 vivo X200 Pro，多个用逗号隔开，不填读取 devices。
-      placeholder: 例如：vivo X200 Pro、iQOO 13
+      placeholder: 例如：支持肩键的机型、vivo X200 Pro
     validations:
       required: false
   - type: input
     id: scope_versions
     attributes:
       label: 支持的作用域版本
-      description: 选填；例如 微信 8.0.50，多个用逗号隔开，不填读取 scopeVersions。
-      placeholder: 例如：微信 8.0.50、QQ 9.1.20
+      description: 选填；例如 游戏魔盒 V15.0.08.02_de，多个用逗号隔开，不填读取 scopeVersions。
+      placeholder: 例如：游戏魔盒V15.0.08.02_de
     validations:
       required: false
   - type: textarea
