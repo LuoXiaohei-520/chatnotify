@@ -40,6 +40,22 @@ body:
       placeholder: 例如：OriginOS 7
     validations:
       required: false
+  - type: input
+    id: devices
+    attributes:
+      label: 支持的机型
+      description: 选填；例如 vivo X200 Pro，多个用逗号隔开，不填读取 devices。
+      placeholder: 例如：vivo X200 Pro、iQOO 13
+    validations:
+      required: false
+  - type: input
+    id: scope_versions
+    attributes:
+      label: 支持的作用域版本
+      description: 选填；例如 微信 8.0.50，多个用逗号隔开，不填读取 scopeVersions。
+      placeholder: 例如：微信 8.0.50、QQ 9.1.20
+    validations:
+      required: false
   - type: textarea
     id: changelog
     attributes:
