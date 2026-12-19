@@ -4,31 +4,36 @@
       "id": "fucsuperx",
       "repo": "LuZe0y/FucSuperX",
       "url": "https://github.com/LuZe0y/FucSuperX",
-      "adapter": "scripts/module-upstream/adapters/fucsuperx.py"
+      "adapter": "scripts/module-upstream/adapters/fucsuperx.py",
+      "uploader": "LuoXiaohei-520"
     },
     {
       "id": "originmodifier",
       "repo": "AritxOnly/OriginModifier",
       "url": "https://github.com/AritxOnly/OriginModifier",
-      "adapter": "scripts/module-upstream/adapters/originmodifier.py"
+      "adapter": "scripts/module-upstream/adapters/originmodifier.py",
+      "uploader": "LuoXiaohei-520"
     },
     {
       "id": "origin-atomiclyric",
       "repo": "ENDDREAM-ZM/Origin-AtomicLyric",
       "url": "https://github.com/ENDDREAM-ZM/Origin-AtomicLyric",
-      "adapter": "scripts/module-upstream/adapters/origin-atomiclyric.py"
+      "adapter": "scripts/module-upstream/adapters/origin-atomiclyric.py",
+      "uploader": "LuoXiaohei-520"
     },
     {
       "id": "origin-notify-island",
       "repo": "joelau0503/OriginOS-Notify-Island",
       "url": "https://github.com/joelau0503/OriginOS-Notify-Island",
-      "adapter": "scripts/module-upstream/adapters/origin-notify-island.py"
+      "adapter": "scripts/module-upstream/adapters/origin-notify-island.py",
+      "uploader": "LuoXiaohei-520"
     },
     {
       "id": "iqoo-fan-rpm",
       "repo": "chenfa6666/iqoo-fan-rpm",
       "url": "https://github.com/chenfa6666/iqoo-fan-rpm",
-      "adapter": "scripts/module-upstream/adapters/iqoo-fan-rpm.py"
+      "adapter": "scripts/module-upstream/adapters/iqoo-fan-rpm.py",
+      "uploader": "LuoXiaohei-520"
     }
   ]
 }

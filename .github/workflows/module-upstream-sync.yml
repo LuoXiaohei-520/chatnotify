@@ -23,6 +23,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -38,10 +42,9 @@ jobs:
       - name: 保存上游检查状态
         if: always()
         run: |
+          if git diff --quiet -- .github/upstream-state.json; then exit 0; fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add .github/upstream-state.json || true
-          if ! git diff --cached --quiet; then
-            git commit -m "记录上游版本检查状态"
-            git push
-          fi
+          git add .github/upstream-state.json
+          git commit -m "chore: 更新上游检查状态"
+          git push

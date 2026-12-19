@@ -5,7 +5,7 @@ on:
     types: [opened, edited]
 
 permissions:
-  contents: read
+  contents: write
   issues: write
 
 concurrency:
@@ -13,27 +13,25 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
-    if: github.event.issue.state == 'open' && startsWith(github.event.issue.title, '[模块上传]')
+  upload:
+    if: startsWith(github.event.issue.title, '[模块上传]')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: 安装依赖
         run: python -m pip install --disable-pip-version-check requests
-      - name: 自动查杀并发布到测试版仓库
+      - name: 自动查杀并发布到测试版
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
-          ISSUE_BODY: ${{ github.event.issue.body }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
           ISSUE_AUTHOR: ${{ github.event.issue.user.login }}
-          VIRUSTOTAL_API_KEY: ${{ secrets.VIRUSTOTAL_API_KEY }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          ACTOR: ${{ github.actor }}
+          VT_API_KEY: ${{ secrets.VT_API_KEY }}
         run: python scripts/module-upload/auto_publish_module.py
