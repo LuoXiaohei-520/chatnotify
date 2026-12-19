@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -132,9 +133,26 @@ def can_publish(beta_entry: dict[str, Any]) -> bool:
     return bool(uploader) and ACTOR == uploader and ISSUE_AUTHOR == uploader
 
 
+def fetch_live_index() -> dict[str, Any]:
+    response = pub.gitee_request("GET", "contents/modules.json", params={"ref": pub.GITEE_BRANCH})
+    if response.status_code != 200:
+        raise pub.publish_api_error("读取模块仓库索引", response)
+    data = response.json()
+    content = data.get("content") if isinstance(data, dict) else None
+    if not content:
+        raise pub.PublishError("模块仓库索引内容为空")
+    try:
+        index = json.loads(base64.b64decode(content).decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise pub.PublishError("模块仓库索引不是有效 JSON") from exc
+    if not isinstance(index, dict) or not isinstance(index.get("modules"), list):
+        raise pub.PublishError("模块仓库索引结构无效")
+    return index
+
+
 def remove_beta_module(module_id: str) -> None:
     select_repo(BETA_REPO, BETA_BRANCH, BETA_RAW_BASE)
-    index = pub.fetch_index()
+    index = fetch_live_index()
     modules = index.get("modules") if isinstance(index.get("modules"), list) else []
     target = next((item for item in modules if isinstance(item, dict) and item.get("id") == module_id), None)
     message = f"模块转正后从测试版移除 {module_id}"
