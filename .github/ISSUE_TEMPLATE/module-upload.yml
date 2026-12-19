@@ -5,9 +5,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        把模块编译成 APK 即可：模块名、版本、入口会自动读取，不用自己准备 module.json 和 classes.dex。
+        把模块编译成 APK 即可：模块名称、介绍、版本、入口会自动读取，不用自己准备 module.json 和 classes.dex。
 
-        把 APK（或含 APK 的 zip）传到「模块包」，别删标题开头的「[模块上传]」，填好下面几栏后点「Create」。成功后回 App 刷新「测试版」。
+        把 APK（或含 APK 的 zip）传到「模块包」，别删标题开头的「[模块上传]」，填好下面几栏后点「Create」。成功后回 App 刷新「测试版」。源码 zip 不能直接发布。
   - type: textarea
     id: package
     attributes:
@@ -16,6 +16,22 @@ body:
       placeholder: 点这里添加 APK 或 zip，上传完成后出现链接再继续下面。
     validations:
       required: true
+  - type: input
+    id: module_name
+    attributes:
+      label: 模块名称
+      description: 选填；不填读取 APK 的应用名或 module.json 的 name。
+      placeholder: 例如：GameShoulderUnlock
+    validations:
+      required: false
+  - type: textarea
+    id: module_intro
+    attributes:
+      label: 模块介绍
+      description: 选填；会显示在模块列表和详情页，不填读取 APK 或 module.json 的 description。
+      placeholder: 例如：解锁游戏肩键，支持自定义触发方式。
+    validations:
+      required: false
   - type: input
     id: developer
     attributes:
