@@ -1,0 +1,22 @@
+name: 同步模块发布脚本
+
+on:
+  push:
+    paths:
+      - .sync-trigger
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 写入发布脚本
+        run: |
+          curl -fsSL "https://gitee.com/LuoXiaohei520/chatnotify-modules-beta/raw/master/scripts/publish_module.py" -o scripts/module-upload/publish_module.py
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add scripts/module-upload/publish_module.py
+          if git diff --cached --quiet; then echo "脚本无变化"; else git commit -m "上传脚本支持源码 zip 自动构建"; git push; fi
