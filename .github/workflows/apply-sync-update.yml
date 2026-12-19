@@ -8,7 +8,6 @@ on:
 
 permissions:
   contents: write
-  issues: write
 
 jobs:
   apply:
@@ -17,30 +16,15 @@ jobs:
       - uses: actions/checkout@v4
       - name: 应用更新文件
         run: |
-          set +e
-          {
-            curl -fsSL --retry 2 -A "Mozilla/5.0" "https://gitee.com/api/v5/repos/LuoXiaohei520/originosduihuayangshitongzhi-beta/contents/tmp/gh-update.zip?ref=master" -o /tmp/update.json || exit 11
-            echo "curl ok"
-            python3 -c "import base64,json; open('/tmp/update.zip','wb').write(base64.b64decode(json.load(open('/tmp/update.json'))['content']))" || exit 12
-            unzip -o /tmp/update.zip -d . || exit 13
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add .github scripts || exit 14
-            git status --short
-            if ! git diff --cached --quiet; then
-              git commit -m "清理上传说明并新增管理员审核与上游自动同步" || exit 15
-              git push || exit 16
-            fi
-          } > /tmp/log 2>&1
-          rc=$?
-          cat /tmp/log
-          if [ $rc -ne 0 ]; then
-            python3 -c "import json,os,urllib.request; log=open('/tmp/log').read()[-5000:]; body=json.dumps({'title':'[workflow-debug] 应用更新失败','body':'rc='+str(os.environ.get('RC',''))+' '+log}).encode(); req=urllib.request.Request('https://api.github.com/repos/'+os.environ['GITHUB_REPOSITORY']+'/issues',data=body,headers={'Authorization':'Bearer '+os.environ['GITHUB_TOKEN'],'Accept':'application/vnd.github+json'}); print(urllib.request.urlopen(req).status)"
+          set -e
+          curl -fsSL --retry 2 -A "Mozilla/5.0" "https://gitee.com/api/v5/repos/LuoXiaohei520/originosduihuayangshitongzhi-beta/contents/tmp/gh-update.zip?ref=master" -o /tmp/update.json
+          python3 -c "import base64,json; open('/tmp/update.zip','wb').write(base64.b64decode(json.load(open('/tmp/update.json'))['content']))"
+          unzip -o /tmp/update.zip -d .
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .github/ISSUE_TEMPLATE scripts
+          git status --short
+          if ! git diff --cached --quiet; then
+            git commit -m "清理上传说明并新增管理员审核与上游自动同步"
+            git push
           fi
-          exit $rc
-      - name: 移除临时工作流
-        if: success()
-        run: |
-          git rm -f .github/workflows/apply-sync-update.yml
-          git commit -m "移除临时应用工作流"
-          git push
