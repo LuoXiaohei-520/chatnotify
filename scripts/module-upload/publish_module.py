@@ -174,6 +174,17 @@ def existing_list(meta: dict[str, Any], key: str, legacy_key: str | None = None)
 
 
 def apply_form_metadata(meta: dict[str, Any], issue_body: str) -> None:
+    name = clean_issue_text(issue_section(issue_body, "模块名称"))
+    if name:
+        if len(name) > 100:
+            raise PublishError("「模块名称」最多填 100 个字")
+        meta["name"] = name
+    intro = clean_issue_text(issue_section(issue_body, "模块介绍"))
+    if intro:
+        if len(intro) > 2000:
+            raise PublishError("「模块介绍」最多填 2000 个字")
+        meta["summary"] = intro
+        meta["description"] = intro
     author = clean_issue_text(issue_section(issue_body, "开发者"))
     if author:
         if len(author) > 100:
@@ -577,7 +588,11 @@ def parse_upload(raw_bytes: bytes) -> tuple[dict[str, Any], bytes]:
             return apk_to_package(archive.read(apks[0]))
         if len(apks) > 1:
             raise PublishError("zip 里有多个 APK，请只保留一个")
-        if any(name.endswith(("gradlew", "build.gradle.kts", "settings.gradle.kts", "build.sh")) for name in names):
+        if any(
+            name.endswith((".java", ".kt", ".gradle", ".gradle.kts", "AndroidManifest.xml"))
+            or name.rsplit("/", 1)[-1] in ("gradlew", "gradlew.bat", "build.sh")
+            for name in names
+        ):
             raise PublishError("上传的是源码包，不能直接发布。请上传编译好的模块 APK，或把 APK 打进 zip 上传")
         raise PublishError("上传的 zip 里没有 APK，也没有 module.json + classes.dex")
 
