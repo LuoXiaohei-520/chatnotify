@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 import zipfile
+import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -554,6 +555,652 @@ def apk_to_package(apk_bytes: bytes) -> tuple[dict[str, Any], bytes]:
     return meta, dex
 
 
+def android_sdk_roots() -> list[Path]:
+    roots: list[Path] = []
+    for env_key in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        base = os.environ.get(env_key, "").strip()
+        if base:
+            path = Path(base)
+            if path.is_dir() and path not in roots:
+                roots.append(path)
+    for value in ("/usr/local/lib/android/sdk", "/opt/android-sdk", "/home/runner/android-sdk"):
+        path = Path(value)
+        if path.is_dir() and path not in roots:
+            roots.append(path)
+    return roots
+
+
+def version_key(path: Path) -> tuple[int, ...]:
+    return tuple(int(item) for item in re.findall(r"\d+", path.parent.name)) or (-1,)
+
+
+def find_build_tool(name: str, purpose: str) -> str:
+    override = os.environ.get(name.upper(), "").strip()
+    if override and Path(override).is_file():
+        return override
+    candidates: list[Path] = []
+    if name == "javac":
+        java_home = os.environ.get("JAVA_HOME", "").strip()
+        if java_home:
+            candidates.append(Path(java_home) / "bin" / "javac")
+    for root in android_sdk_roots():
+        candidates.extend(sorted(root.glob(f"build-tools/*/{name}"), key=version_key, reverse=True))
+    which = shutil.which(name)
+    if which:
+        candidates.append(Path(which))
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    raise PublishError(f"服务器缺少 {name}，无法{purpose}")
+
+
+def find_android_jar() -> str:
+    override = os.environ.get("ANDROID_JAR", "").strip()
+    if override and Path(override).is_file():
+        return override
+    jars: list[Path] = []
+    for root in android_sdk_roots():
+        jars.extend(root.glob("platforms/android-*/android.jar"))
+    jars = [item for item in jars if item.is_file()]
+    if jars:
+        jars.sort(key=lambda item: tuple(int(x) for x in re.findall(r"\d+", item.parent.name)))
+        return str(jars[-1])
+    raise PublishError("服务器缺少 Android SDK 平台（android.jar），无法构建源码包")
+
+
+def run_build_command(args: list[str], what: str, *, timeout: int = 180) -> subprocess.CompletedProcess[str]:
+    try:
+        result = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+    except TimeoutExpired as exc:
+        raise PublishError(f"{what}超时") from exc
+    except OSError as exc:
+        raise PublishError(f"{what}失败：{exc}") from exc
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        detail = re.sub(r"\s+", " ", detail)[:700]
+        raise PublishError(f"{what}失败{f'：{detail}' if detail else ''}")
+    return result
+
+
+def xml_local_name(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def read_resource_values(archive: zipfile.ZipFile, names: list[str]) -> tuple[dict[str, str], dict[str, list[str]]]:
+    strings: dict[str, str] = {}
+    arrays: dict[str, list[str]] = {}
+    for name in names:
+        if not re.search(r"(?:^|/)res/values[^/]*/[^/]+\.xml$", name):
+            continue
+        try:
+            root = ET.fromstring(archive.read(name))
+        except (ET.ParseError, KeyError):
+            continue
+        for element in root:
+            item_name = element.attrib.get("name", "").strip()
+            if not item_name:
+                continue
+            kind = xml_local_name(element.tag)
+            if kind == "string":
+                strings[item_name] = "".join(element.itertext()).strip()
+            elif kind == "string-array":
+                values = []
+                for item in element:
+                    if xml_local_name(item.tag) != "item":
+                        continue
+                    text = "".join(item.itertext()).strip()
+                    if text:
+                        values.append(text)
+                arrays[item_name] = values
+    return strings, arrays
+
+
+def read_source_metadata(archive: zipfile.ZipFile, names: list[str], java_sources: dict[str, str]) -> dict[str, Any]:
+    manifests = [name for name in names if name == "AndroidManifest.xml" or name.endswith("/AndroidManifest.xml")]
+    if not manifests:
+        raise PublishError("源码包里缺少 AndroidManifest.xml")
+    manifest_name = min(manifests, key=lambda name: name.count("/"))
+    try:
+        root = ET.fromstring(archive.read(manifest_name))
+    except ET.ParseError as exc:
+        raise PublishError(f"源码包的 AndroidManifest.xml 解析失败：{exc}") from exc
+    strings, arrays = read_resource_values(archive, names)
+    android_ns = "{http://schemas.android.com/apk/res/android}"
+
+    def attr(element: ET.Element, key: str) -> str:
+        return (element.attrib.get(android_ns + key) or element.attrib.get(key) or "").strip()
+
+    def resolve(value: str) -> str:
+        if value.startswith("@string/"):
+            return strings.get(value[len("@string/"):], "")
+        if value.startswith("@array/"):
+            return "、".join(arrays.get(value[len("@array/"):], []))
+        return value
+
+    package = root.attrib.get("package", "").strip()
+    version_code_text = attr(root, "versionCode")
+    version_name = attr(root, "versionName") or "1.0.0"
+    application = next((child for child in root if xml_local_name(child.tag) == "application"), None)
+    label = description = ""
+    scope: list[str] = []
+    meta_values: dict[str, tuple[str, str]] = {}
+    if application is not None:
+        label = resolve(attr(application, "label"))
+        description = resolve(attr(application, "description"))
+        for child in application:
+            if xml_local_name(child.tag) != "meta-data":
+                continue
+            meta_name = attr(child, "name")
+            if meta_name:
+                meta_values[meta_name] = (attr(child, "value"), attr(child, "resource"))
+    if not label and "xposeddescription" in meta_values:
+        label = resolve(meta_values["xposeddescription"][0])
+    if "xposeddescription" in meta_values:
+        value, resource = meta_values["xposeddescription"]
+        description = resolve(value) or resolve(resource) or description
+    if "xposedscope" in meta_values:
+        value, resource = meta_values["xposedscope"]
+        raw_scope = resolve(value) or resolve(resource)
+        if raw_scope:
+            scope = [part.strip() for part in re.split(r"[,，、;；\n]+", raw_scope) if part.strip()]
+    if not scope:
+        for name in names:
+            if name.endswith(("assets/scope.list", "META-INF/xposed/scope.list")):
+                for line in archive.read(name).decode("utf-8", "replace").splitlines():
+                    value = line.strip()
+                    if value and not value.startswith("#"):
+                        scope.append(value)
+    first_asset = next((name for name in names if name.endswith("assets/xposed_init")), "")
+    xposed_entry = ""
+    if first_asset:
+        for line in archive.read(first_asset).decode("utf-8", "replace").splitlines():
+            value = line.strip()
+            if value and not value.startswith("#"):
+                xposed_entry = value
+                break
+    if not xposed_entry:
+        for text in java_sources.values():
+            match = re.search(r"\bclass\s+(\w+)[^{]*\bimplements\b[^{]*\bIXposedHookLoadPackage\b", text)
+            if not match:
+                continue
+            pkg = re.search(r"^\s*package\s+([\w.]+)\s*;", text, re.M)
+            xposed_entry = (pkg.group(1) + "." if pkg else "") + match.group(1)
+            break
+    try:
+        version_code = int(version_code_text or "1")
+    except ValueError:
+        version_code = 1
+    return {
+        "package": package,
+        "version": version_name,
+        "versionCode": max(version_code, 1),
+        "label": label,
+        "description": description,
+        "scope": scope,
+        "xposedEntry": xposed_entry,
+    }
+
+
+PLUGIN_API_SOURCES = {
+    "ChatNotifyPlugin.java": r'''package com.liquidglass.chatnotify.plugin;
+
+public interface ChatNotifyPlugin {
+    void onPackageReady(PluginContext context);
+}
+''',
+    "PluginHook.java": r'''package com.liquidglass.chatnotify.plugin;
+
+public interface PluginHook {
+    Object intercept(PluginChain chain) throws Throwable;
+}
+''',
+    "PluginChain.java": r'''package com.liquidglass.chatnotify.plugin;
+
+import java.util.List;
+
+public interface PluginChain {
+    Object proceed() throws Throwable;
+    Object proceed(Object[] args) throws Throwable;
+    Object getThisObject();
+    List<Object> getArgs();
+}
+''',
+    "PluginContext.java": r'''package com.liquidglass.chatnotify.plugin;
+
+import android.content.Context;
+import android.os.ParcelFileDescriptor;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Method;
+import java.util.Map;
+
+public interface PluginContext {
+    String moduleId();
+    String packageName();
+    Context appContext();
+    ClassLoader targetClassLoader();
+    ClassLoader hostClassLoader();
+    void hook(Method method, PluginHook hook);
+    void hook(Constructor<?> constructor, PluginHook hook);
+    Map<String, Object> settings();
+    ParcelFileDescriptor openRemoteFile(String name);
+}
+''',
+}
+
+COMPAT_RUNTIME_JAVA = r'''package com.chatnotify.compat;
+
+import com.liquidglass.chatnotify.plugin.PluginChain;
+import com.liquidglass.chatnotify.plugin.PluginContext;
+import com.liquidglass.chatnotify.plugin.PluginHook;
+import de.robv.android.xposed.XC_MethodHook;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Member;
+import java.lang.reflect.Method;
+
+public final class CompatRuntime {
+    private static volatile PluginContext context;
+
+    public static void install(PluginContext value) {
+        context = value;
+    }
+
+    public static void hook(Member member, XC_MethodHook callback) {
+        final PluginContext value = context;
+        if (value == null || member == null) return;
+        PluginHook hook = new PluginHook() {
+            @Override
+            public Object intercept(PluginChain chain) throws Throwable {
+                XC_MethodHook.MethodHookParam param = new XC_MethodHook.MethodHookParam();
+                param.thisObject = chain.getThisObject();
+                param.args = chain.getArgs().toArray();
+                param.method = member;
+                try {
+                    callback.invokeBefore(param);
+                    if (param.hasThrowable()) throw param.getThrowable();
+                    if (param.isReturnEarly()) return param.getResult();
+                    Object result = chain.proceed(param.args);
+                    param.setResult(result);
+                    callback.invokeAfter(param);
+                    if (param.hasThrowable()) throw param.getThrowable();
+                    return param.getResult();
+                } catch (Throwable error) {
+                    param.setThrowable(error);
+                    throw error;
+                }
+            }
+        };
+        if (member instanceof Method) {
+            value.hook((Method) member, hook);
+        } else if (member instanceof Constructor) {
+            value.hook((Constructor<?>) member, hook);
+        }
+    }
+
+    private CompatRuntime() {}
+}
+'''
+
+XPOSED_HOOK_JAVA = r'''package de.robv.android.xposed;
+
+import java.lang.reflect.Member;
+import java.util.HashMap;
+import java.util.Map;
+
+public abstract class XC_MethodHook {
+    protected void beforeHookedMethod(MethodHookParam param) throws Throwable {}
+    protected void afterHookedMethod(MethodHookParam param) throws Throwable {}
+
+    public final void invokeBefore(MethodHookParam param) throws Throwable {
+        beforeHookedMethod(param);
+    }
+
+    public final void invokeAfter(MethodHookParam param) throws Throwable {
+        afterHookedMethod(param);
+    }
+
+    public static final class MethodHookParam {
+        public Object thisObject;
+        public Object[] args;
+        public Member method;
+        private Object result;
+        private Throwable throwable;
+        private boolean returnEarly;
+        private final Map<String, Object> extras = new HashMap<>();
+
+        public Object getResult() { return result; }
+        public void setResult(Object value) { result = value; returnEarly = true; }
+        public Throwable getThrowable() { return throwable; }
+        public void setThrowable(Throwable value) { throwable = value; }
+        public boolean hasThrowable() { return throwable != null; }
+        public boolean isReturnEarly() { return returnEarly; }
+        public void setObjectExtra(String key, Object value) {
+            if (value == null) extras.remove(key); else extras.put(key, value);
+        }
+        public Object getObjectExtra(String key) { return extras.get(key); }
+    }
+}
+'''
+
+XPOSED_REPLACEMENT_JAVA = r'''package de.robv.android.xposed;
+
+public abstract class XC_MethodReplacement extends XC_MethodHook {
+    protected abstract Object replaceHookedMethod(MethodHookParam param) throws Throwable;
+
+    @Override
+    protected final void beforeHookedMethod(MethodHookParam param) throws Throwable {
+        param.setResult(replaceHookedMethod(param));
+    }
+
+    @Override
+    protected final void afterHookedMethod(MethodHookParam param) {}
+}
+'''
+
+XPOSED_ENTRY_JAVA = r'''package de.robv.android.xposed;
+
+import de.robv.android.xposed.callbacks.XC_LoadPackage;
+
+public interface IXposedHookLoadPackage {
+    void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) throws Throwable;
+}
+'''
+
+XPOSED_LOAD_JAVA = r'''package de.robv.android.xposed.callbacks;
+
+public final class XC_LoadPackage {
+    public static final class LoadPackageParam {
+        public String packageName;
+        public String processName;
+        public ClassLoader classLoader;
+        public boolean isFirstApplication;
+    }
+
+    private XC_LoadPackage() {}
+}
+'''
+
+XPOSED_BRIDGE_JAVA = r'''package de.robv.android.xposed;
+
+import android.util.Log;
+
+public final class XposedBridge {
+    private static final String TAG = "ChatNotifyXposedCompat";
+
+    public static void log(String text) {
+        Log.i(TAG, text == null ? "null" : text);
+    }
+
+    public static void log(Throwable throwable) {
+        Log.e(TAG, "hook error", throwable);
+    }
+
+    private XposedBridge() {}
+}
+'''
+
+XPOSED_HELPERS_JAVA = r'''package de.robv.android.xposed;
+
+import com.chatnotify.compat.CompatRuntime;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Set;
+
+public final class XposedHelpers {
+    public static Class<?> findClass(String className, ClassLoader loader) {
+        try {
+            return Class.forName(className, false, loader);
+        } catch (Throwable ignored) {
+            try {
+                return Class.forName(className);
+            } catch (Throwable missing) {
+                throw new NoClassDefFoundError(className);
+            }
+        }
+    }
+
+    public static Set<Object> findAndHookMethod(
+            String className, ClassLoader loader, String methodName, Object... parameterTypesAndCallback) {
+        return findAndHookMethod(findClass(className, loader), methodName, parameterTypesAndCallback);
+    }
+
+    public static Set<Object> findAndHookMethod(
+            Class<?> clazz, String methodName, Object... parameterTypesAndCallback) {
+        XC_MethodHook callback = callback(parameterTypesAndCallback);
+        Class<?>[] types = parameterTypes(parameterTypesAndCallback);
+        Method method = findMethod(clazz, methodName, types);
+        if (method == null) throw new NoSuchMethodError(clazz.getName() + "#" + methodName);
+        CompatRuntime.hook(method, callback);
+        return Collections.emptySet();
+    }
+
+    public static Set<Object> findAndHookConstructor(
+            Class<?> clazz, Object... parameterTypesAndCallback) {
+        XC_MethodHook callback = callback(parameterTypesAndCallback);
+        Class<?>[] types = parameterTypes(parameterTypesAndCallback);
+        try {
+            Constructor<?> constructor = clazz.getDeclaredConstructor(types);
+            constructor.setAccessible(true);
+            CompatRuntime.hook(constructor, callback);
+        } catch (NoSuchMethodException error) {
+            throw new NoSuchMethodError(clazz.getName() + ".<init>");
+        }
+        return Collections.emptySet();
+    }
+
+    private static Method findMethod(Class<?> clazz, String name, Class<?>[] types) {
+        List<Class<?>> hierarchy = new ArrayList<>();
+        Class<?> current = clazz;
+        while (current != null) {
+            hierarchy.add(current);
+            current = current.getSuperclass();
+        }
+        for (Class<?> type : hierarchy) {
+            for (Method method : type.getDeclaredMethods()) {
+                if (method.getName().equals(name) && Arrays.equals(method.getParameterTypes(), types)) {
+                    method.setAccessible(true);
+                    return method;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static XC_MethodHook callback(Object[] values) {
+        if (values.length == 0 || !(values[values.length - 1] instanceof XC_MethodHook)) {
+            throw new IllegalArgumentException("missing XC_MethodHook");
+        }
+        return (XC_MethodHook) values[values.length - 1];
+    }
+
+    private static Class<?>[] parameterTypes(Object[] values) {
+        Class<?>[] types = new Class<?>[values.length - 1];
+        for (int i = 0; i < types.length; i++) {
+            if (!(values[i] instanceof Class)) {
+                throw new IllegalArgumentException("parameter type must be Class");
+            }
+            types[i] = (Class<?>) values[i];
+        }
+        return types;
+    }
+
+    private XposedHelpers() {}
+}
+'''
+
+XPOSED_ADAPTER_JAVA = r'''package com.chatnotify.compat;
+
+import com.liquidglass.chatnotify.plugin.ChatNotifyPlugin;
+import com.liquidglass.chatnotify.plugin.PluginContext;
+import de.robv.android.xposed.IXposedHookLoadPackage;
+import de.robv.android.xposed.callbacks.XC_LoadPackage;
+import de.robv.android.xposed.XposedBridge;
+
+public final class XposedPluginAdapter implements ChatNotifyPlugin {
+    @Override
+    public void onPackageReady(PluginContext context) {
+        CompatRuntime.install(context);
+        try {
+            Class<?> type = Class.forName("__HOOK_CLASS__", true, getClass().getClassLoader());
+            Object instance = type.getDeclaredConstructor().newInstance();
+            if (instance instanceof IXposedHookLoadPackage) {
+                XC_LoadPackage.LoadPackageParam param = new XC_LoadPackage.LoadPackageParam();
+                param.packageName = context.packageName();
+                param.processName = processName(context.packageName());
+                param.classLoader = context.targetClassLoader();
+                param.isFirstApplication = true;
+                ((IXposedHookLoadPackage) instance).handleLoadPackage(param);
+            }
+        } catch (Throwable error) {
+            XposedBridge.log(error);
+        }
+    }
+
+    private static String processName(String fallback) {
+        try {
+            Object name = Class.forName("android.app.Application").getMethod("getProcessName").invoke(null);
+            if (name != null && name.toString().length() > 0) return name.toString();
+        } catch (Throwable ignored) {
+        }
+        return fallback;
+    }
+}
+'''
+
+
+def build_source_package(raw_bytes: bytes) -> tuple[dict[str, Any], bytes]:
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(raw_bytes))
+    except zipfile.BadZipFile as exc:
+        raise PublishError("上传内容不是有效的源码 zip") from exc
+    with archive:
+        names = [
+            name for name in archive.namelist()
+            if name and not name.endswith("/") and not name.startswith("__MACOSX/")
+        ]
+        if not any(name.lower().endswith(".java") for name in names):
+            if any(name.lower().endswith(".kt") for name in names):
+                raise PublishError("源码包目前只支持 Java 源码；Kotlin 项目请先构建成 APK 再上传")
+            raise PublishError("源码包里没有找到 Java 源码文件")
+        java_bytes = {
+            name: archive.read(name)
+            for name in names
+            if name.lower().endswith(".java")
+            and not name.startswith(("build/", "app/build/"))
+            and "/de/robv/android/xposed/" not in "/" + name
+            and "/com/chatnotify/compat/" not in "/" + name
+        }
+        if not java_bytes:
+            raise PublishError("源码包里没有可用于构建的 Java 源码文件")
+        meta_info = read_source_metadata(archive, names, {
+            name: data.decode("utf-8", "replace") for name, data in java_bytes.items()
+        })
+    native_plugin = any("ChatNotifyPlugin" in data.decode("utf-8", "replace") for data in java_bytes.values())
+    xposed_entry = str(meta_info.get("xposedEntry") or "").strip()
+    if not native_plugin and not xposed_entry:
+        raise PublishError("源码里没有找到 ChatNotifyPlugin 或 IXposedHookLoadPackage 入口，无法构建模块")
+
+    android_jar = find_android_jar()
+    javac = find_build_tool("javac", "构建源码包")
+    d8 = find_build_tool("d8", "构建源码包")
+    with tempfile.TemporaryDirectory(prefix="chatnotify-src-") as temp:
+        root = Path(temp)
+        api_source = root / "api-source"
+        api_classes = root / "api-classes"
+        api_source.mkdir()
+        api_classes.mkdir()
+        api_files = []
+        for name, content in PLUGIN_API_SOURCES.items():
+            path = api_source / "com/liquidglass/chatnotify/plugin" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+            api_files.append(str(path))
+        run_build_command([
+            javac, "-encoding", "UTF-8", "-source", "8", "-target", "8",
+            "-bootclasspath", android_jar, "-classpath", android_jar,
+            "-d", str(api_classes), *api_files,
+        ], "编译宿主接口定义")
+        api_jar = root / "chatnotify-api.jar"
+        with zipfile.ZipFile(api_jar, "w") as jar:
+            for path in sorted(api_classes.rglob("*.class")):
+                jar.write(path, path.relative_to(api_classes).as_posix())
+
+        sources = root / "sources"
+        for name, data in java_bytes.items():
+            rel = Path(name)
+            target = sources.joinpath(*[part for part in rel.parts if part not in ("", ".", "..")])
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        if not native_plugin:
+            compat_files = {
+                "com/chatnotify/compat/CompatRuntime.java": COMPAT_RUNTIME_JAVA,
+                "com/chatnotify/compat/XposedPluginAdapter.java": XPOSED_ADAPTER_JAVA.replace("__HOOK_CLASS__", xposed_entry),
+                "de/robv/android/xposed/XC_MethodHook.java": XPOSED_HOOK_JAVA,
+                "de/robv/android/xposed/XC_MethodReplacement.java": XPOSED_REPLACEMENT_JAVA,
+                "de/robv/android/xposed/IXposedHookLoadPackage.java": XPOSED_ENTRY_JAVA,
+                "de/robv/android/xposed/callbacks/XC_LoadPackage.java": XPOSED_LOAD_JAVA,
+                "de/robv/android/xposed/XposedBridge.java": XPOSED_BRIDGE_JAVA,
+                "de/robv/android/xposed/XposedHelpers.java": XPOSED_HELPERS_JAVA,
+            }
+            for relative, content in compat_files.items():
+                path = sources / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
+
+        classes_dir = root / "classes"
+        classes_dir.mkdir()
+        java_files = sorted(str(path) for path in sources.rglob("*.java"))
+        run_build_command([
+            javac, "-encoding", "UTF-8", "-source", "8", "-target", "8",
+            "-bootclasspath", android_jar, "-classpath", f"{android_jar}:{api_jar}",
+            "-d", str(classes_dir), *java_files,
+        ], "编译源码包")
+        classes_jar = root / "classes.jar"
+        with zipfile.ZipFile(classes_jar, "w") as jar:
+            for path in sorted(classes_dir.rglob("*.class")):
+                jar.write(path, path.relative_to(classes_dir).as_posix())
+        dex_dir = root / "dex"
+        dex_dir.mkdir()
+        run_build_command([
+            d8, "--min-api", "29", "--lib", android_jar, "--lib", str(api_jar),
+            "--output", str(dex_dir), str(classes_jar),
+        ], "转换 DEX")
+        dex_path = dex_dir / "classes.dex"
+        if not dex_path.is_file():
+            raise PublishError("源码构建没有生成 classes.dex")
+        dex = dex_path.read_bytes()
+
+    if native_plugin:
+        entry = choose_plugin_entry(detect_plugin_entries(dex))
+        if not entry:
+            raise PublishError("源码编译成功，但没有找到实现 ChatNotifyPlugin 的入口类")
+    else:
+        entry = "com.chatnotify.compat.XposedPluginAdapter"
+    package = str(meta_info.get("package") or "").strip()
+    module_id = sanitize_module_id(package)
+    name = str(meta_info.get("label") or "").strip() or package or module_id
+    description = str(meta_info.get("description") or "").strip()
+    meta = {
+        "id": module_id,
+        "name": name[:100],
+        "version": str(meta_info.get("version") or "1.0.0")[:64],
+        "versionCode": int(meta_info.get("versionCode") or 1),
+        "entry": entry,
+        "summary": (description or name)[:2000],
+        "description": (description or name)[:20000],
+        "scope": meta_info.get("scope") or [],
+        "author": "",
+        "authorLinks": [],
+        "systems": [],
+        "devices": [],
+        "scopeVersions": [],
+    }
+    meta_bytes = (json.dumps(meta, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    return parse_module_files(meta_bytes, dex)
+
 def parse_upload(raw_bytes: bytes) -> tuple[dict[str, Any], bytes]:
     if not raw_bytes or len(raw_bytes) > MAX_UPLOAD_BYTES:
         raise PublishError("上传文件为空或超过 80MB 上限")
@@ -588,13 +1235,12 @@ def parse_upload(raw_bytes: bytes) -> tuple[dict[str, Any], bytes]:
             return apk_to_package(archive.read(apks[0]))
         if len(apks) > 1:
             raise PublishError("zip 里有多个 APK，请只保留一个")
-        if any(
-            name.endswith((".java", ".kt", ".gradle", ".gradle.kts", "AndroidManifest.xml"))
-            or name.rsplit("/", 1)[-1] in ("gradlew", "gradlew.bat", "build.sh")
+        if any(name.lower().endswith((".java", ".kt")) for name in names) and any(
+            name == "AndroidManifest.xml" or name.endswith("/AndroidManifest.xml")
             for name in names
         ):
-            raise PublishError("上传的是源码包，不能直接发布。请上传编译好的模块 APK，或把 APK 打进 zip 上传")
-        raise PublishError("上传的 zip 里没有 APK，也没有 module.json + classes.dex")
+            return build_source_package(raw_bytes)
+        raise PublishError("上传的 zip 里没有 APK、module.json + classes.dex，也没有可构建的 Android 源码工程")
 
 
 def validate_meta(meta: dict[str, Any]) -> None:
@@ -841,7 +1487,7 @@ def github_comment_and_close(ok: bool, result: dict[str, Any] | None, error: str
         body = (
             "## 模块发布失败\n\n"
             f"{error or '未知错误'}\n\n"
-            "修正模块包或表单内容后，可编辑本 Issue 重新触发；也可以新建上传 Issue。"
+            "修正源码、模块包或表单内容后，可编辑本 Issue 重新触发；也可以新建上传 Issue。"
         )
     response = requests.post(
         f"https://api.github.com/repos/{repo}/issues/{issue}/comments",
@@ -894,6 +1540,8 @@ def main() -> int:
                 "name": meta["name"],
                 "version": meta["version"],
                 "versionCode": meta["versionCode"],
+                "summary": meta.get("summary"),
+                "description": meta.get("description"),
                 "size": len(canonical),
                 "md5": hashlib.md5(canonical).hexdigest(),
                 "author": meta.get("author"),
