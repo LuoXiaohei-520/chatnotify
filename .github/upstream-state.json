@@ -1,0 +1,32 @@
+{
+  "fucsuperx": {
+    "checkedAt": 1797684841,
+    "notifiedTag": "",
+    "repo": "LuZe0y/FucSuperX",
+    "syncedTag": "v4.3.1"
+  },
+  "iqoo-fan-rpm": {
+    "checkedAt": 1797684844,
+    "notifiedTag": "",
+    "repo": "chenfa6666/iqoo-fan-rpm",
+    "syncedTag": "v1.2.6"
+  },
+  "origin-atomiclyric": {
+    "checkedAt": 1797684842,
+    "notifiedTag": "",
+    "repo": "ENDDREAM-ZM/Origin-AtomicLyric",
+    "syncedTag": "1.0.2"
+  },
+  "origin-notify-island": {
+    "checkedAt": 1797684843,
+    "notifiedTag": "2.0.9",
+    "repo": "joelau0503/OriginOS-Notify-Island",
+    "syncedTag": ""
+  },
+  "originmodifier": {
+    "checkedAt": 1797684841,
+    "notifiedTag": "",
+    "repo": "AritxOnly/OriginModifier",
+    "syncedTag": "v0.4.22"
+  }
+}
