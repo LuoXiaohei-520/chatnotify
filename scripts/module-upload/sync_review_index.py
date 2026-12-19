@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
-"""把公开的待审核上传 Issue 同步到 Gitee，避免 App 直连 GitHub API 被限流。"""
+"""把公开的待审核上传 Issue 同步到 Gitee，并附带模块信息与安全检测结果。"""
 
 from __future__ import annotations
 
 import base64
+import hashlib
+import io
 import json
 import os
 import re
 import sys
 import time
+import zipfile
 from datetime import datetime, timezone
+from typing import Any
 
 import requests
 
@@ -17,6 +21,90 @@ GITHUB_REPO = os.environ.get("GITHUB_REPOSITORY", "LuoXiaohei-520/chatnotify").s
 GITEE_REPO = os.environ.get("REVIEW_GITEE_REPO", "LuoXiaohei520/chatnotify-modules-beta").strip()
 GITEE_PATH = "review/issues.json"
 GITEE_BRANCH = os.environ.get("REVIEW_GITEE_BRANCH", "master").strip()
+VIRUSTOTAL_API = "https://www.virustotal.com/api/v3"
+URL_RE = re.compile(r"https?://[^\s<>\"')]+")
+
+PERMISSION_REASONS = {
+    "READ_SMS": "读取短信",
+    "RECEIVE_SMS": "接收短信",
+    "SEND_SMS": "发送短信",
+    "READ_CALL_LOG": "读取通话记录",
+    "READ_CONTACTS": "读取联系人",
+    "CAMERA": "使用相机",
+    "RECORD_AUDIO": "录音",
+    "ACCESS_FINE_LOCATION": "精确定位",
+    "ACCESS_BACKGROUND_LOCATION": "后台定位",
+    "READ_PHONE_STATE": "读取手机状态和设备标识",
+    "BIND_ACCESSIBILITY_SERVICE": "无障碍服务",
+    "BIND_DEVICE_ADMIN": "设备管理器",
+    "MANAGE_EXTERNAL_STORAGE": "管理所有文件",
+    "REQUEST_INSTALL_PACKAGES": "安装应用",
+    "SYSTEM_ALERT_WINDOW": "悬浮窗",
+    "QUERY_ALL_PACKAGES": "查询所有应用",
+    "INTERNET": "网络访问",
+}
+
+SCAN_PATTERNS: list[tuple[str, str, list[tuple[str, str]]]] = [
+    ("高", "动态加载代码", [
+        (r"DexClassLoader", "DexClassLoader"),
+        (r"InMemoryDexClassLoader", "InMemoryDexClassLoader"),
+        (r"dalvik/system/DexFile", "DexFile"),
+        (r"loadDex", "loadDex"),
+    ]),
+    ("高", "执行系统命令", [
+        (r"ProcessBuilder", "ProcessBuilder"),
+        (r"Runtime\.getRuntime", "Runtime.getRuntime"),
+        (r"Runtime\.exec", "Runtime.exec"),
+    ]),
+    ("高", "短信或设备标识操作", [
+        (r"SmsManager", "SmsManager"),
+        (r"sendTextMessage", "sendTextMessage"),
+        (r"TelephonyManager", "TelephonyManager"),
+        (r"getDeviceId", "getDeviceId"),
+        (r"getImei", "getImei"),
+        (r"getSubscriberId", "getSubscriberId"),
+    ]),
+    ("高", "无障碍或设备管理", [
+        (r"AccessibilityService", "AccessibilityService"),
+        (r"DevicePolicyManager", "DevicePolicyManager"),
+        (r"BIND_ACCESSIBILITY_SERVICE", "BIND_ACCESSIBILITY_SERVICE"),
+        (r"BIND_DEVICE_ADMIN", "BIND_DEVICE_ADMIN"),
+    ]),
+    ("中", "网络请求", [
+        (r"HttpURLConnection", "HttpURLConnection"),
+        (r"openConnection\s*\(", "openConnection"),
+        (r"java\.net\.Socket", "java.net.Socket"),
+        (r"okhttp", "OkHttp"),
+        (r"Retrofit", "Retrofit"),
+        (r"WebSocket", "WebSocket"),
+    ]),
+    ("中", "文件读写", [
+        (r"FileInputStream", "FileInputStream"),
+        (r"FileOutputStream", "FileOutputStream"),
+        (r"RandomAccessFile", "RandomAccessFile"),
+        (r"getExternalStorageDirectory", "getExternalStorageDirectory"),
+    ]),
+    ("中", "剪贴板、定位、相机或录音", [
+        (r"ClipboardManager", "ClipboardManager"),
+        (r"getPrimaryClip", "getPrimaryClip"),
+        (r"LocationManager", "LocationManager"),
+        (r"getLastKnownLocation", "getLastKnownLocation"),
+        (r"MediaRecorder", "MediaRecorder"),
+        (r"AudioRecord", "AudioRecord"),
+    ]),
+    ("低", "反射调用（Xposed 模块常见）", [
+        (r"Class\.forName", "Class.forName"),
+        (r"getDeclaredMethod", "getDeclaredMethod"),
+        (r"getDeclaredField", "getDeclaredField"),
+        (r"setAccessible", "setAccessible"),
+        (r"java/lang/reflect/Method", "reflect.Method"),
+        (r"java/lang/reflect/Field", "reflect.Field"),
+    ]),
+    ("低", "加载本地库", [
+        (r"System\.loadLibrary", "System.loadLibrary"),
+        (r"System\.load\s*\(", "System.load"),
+    ]),
+]
 
 
 def section(body: str, name: str) -> str:
@@ -26,10 +114,200 @@ def section(body: str, name: str) -> str:
     return "" if value == "_No response_" else value
 
 
-def fetch_open_uploads() -> list[dict]:
-    token = os.environ.get("GITHUB_TOKEN", "").strip()
-    if not token:
-        raise RuntimeError("缺少 GITHUB_TOKEN")
+def extract_attachment_urls(body: str) -> list[str]:
+    package_text = section(body, "模块包")
+    urls = []
+    for url in URL_RE.findall(package_text):
+        url = url.rstrip(".,;")
+        if any(host in url for host in (
+            "github.com/user-attachments/",
+            "user-images.githubusercontent.com/",
+            "private-user-images.githubusercontent.com/",
+            "github.com/",
+            "gitee.com/LuoXiaohei520/chatnotify-modules-beta/raw/",
+        )):
+            urls.append(url)
+    return list(dict.fromkeys(urls))
+
+
+def download_attachment(url: str, token: str) -> bytes:
+    headers = {"User-Agent": "ChatNotify-Review-Index"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    response = requests.get(url, headers=headers, timeout=90, allow_redirects=True)
+    if response.status_code != 200:
+        raise RuntimeError(f"模块包下载失败（HTTP {response.status_code}）")
+    if len(response.content) > 60 * 1024 * 1024:
+        raise RuntimeError("模块包超过 60MB，跳过检测")
+    return response.content
+
+
+def collect_scan_text(data: bytes) -> str:
+    parts: list[str] = []
+    total = 0
+    limit = 8 * 1024 * 1024
+    if zipfile.is_zipfile(io.BytesIO(data)):
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            for info in archive.infolist():
+                if info.is_dir():
+                    continue
+                name = info.filename.lower()
+                if not name.endswith((".dex", ".java", ".kt", ".xml", ".json", ".txt", ".smali", ".properties")):
+                    continue
+                if info.file_size > 4 * 1024 * 1024:
+                    continue
+                try:
+                    raw = archive.read(info.filename)
+                except Exception:
+                    continue
+                if total + len(raw) > limit:
+                    raw = raw[:max(0, limit - total)]
+                if not raw:
+                    break
+                total += len(raw)
+                if name.endswith(".dex"):
+                    parts.append(raw.decode("latin1", "ignore"))
+                else:
+                    parts.append(raw.decode("utf-8", "ignore"))
+                if total >= limit:
+                    break
+    else:
+        parts.append(data[:limit].decode("latin1", "ignore"))
+    return "\n".join(parts)
+
+
+def local_security_scan(text: str) -> dict[str, Any]:
+    details: list[str] = []
+    levels: list[str] = []
+    for level, category, patterns in SCAN_PATTERNS:
+        count = 0
+        examples: list[str] = []
+        for pattern, label in patterns:
+            hits = len(re.findall(pattern, text, re.I))
+            if hits:
+                count += hits
+                if label not in examples:
+                    examples.append(label)
+        if count:
+            levels.append(level)
+            details.append(f"【{level}】{category}：命中 {count} 次（{'、'.join(examples[:4])}）")
+    permissions = sorted(set(re.findall(r"android\.permission\.([A-Z0-9_]+)", text)))
+    interesting = [name for name in permissions if name in PERMISSION_REASONS]
+    if interesting:
+        levels.append("中" if any(PERMISSION_REASONS[name] not in ("发送通知", "读取网络状态") for name in interesting) else "低")
+        details.append("【权限】" + "、".join(f"{name}（{PERMISSION_REASONS[name]}）" for name in interesting[:8]))
+    risk = "高" if "高" in levels else "中" if "中" in levels else "低" if "低" in levels else "未发现明显可疑项"
+    if not details:
+        details.append("未命中危险 API 关键词，未发现敏感权限")
+    details.append("说明：本地静态检测基于源码/DEX/Manifest 关键词，不能替代完整安全审计。")
+    return {"summary": f"风险等级：{risk}", "details": details[:12]}
+
+
+def vt_summary(sha256: str, stats: Any, results: Any) -> dict[str, Any]:
+    clean: dict[str, int] = {}
+    if isinstance(stats, dict):
+        for key, value in stats.items():
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                clean[str(key)] = int(value)
+    malicious = clean.get("malicious", 0)
+    suspicious = clean.get("suspicious", 0)
+    total = sum(clean.values())
+    engines = []
+    if isinstance(results, dict):
+        for engine, info in results.items():
+            if isinstance(info, dict) and info.get("category") == "malicious":
+                engines.append(f"{engine}: {info.get('result') or 'malicious'}")
+    if malicious:
+        summary = f"发现风险：{malicious} / {total} 个引擎报毒"
+    else:
+        summary = f"未发现病毒：0 / {total} 个引擎报毒"
+    if suspicious:
+        summary += f"，{suspicious} 个可疑"
+    return {
+        "summary": summary,
+        "link": f"https://www.virustotal.com/gui/file/{sha256}",
+        "engines": engines[:8],
+    }
+
+
+def virustotal_scan(data: bytes) -> dict[str, Any]:
+    key = os.environ.get("VIRUSTOTAL_API_KEY", "").strip()
+    if not key:
+        return {"summary": "未配置 VirusTotal 多引擎检测（VIRUSTOTAL_API_KEY）", "link": "", "engines": []}
+    sha256 = hashlib.sha256(data).hexdigest()
+    headers = {"x-apikey": key, "User-Agent": "ChatNotify-Review-Index"}
+    try:
+        response = requests.get(f"{VIRUSTOTAL_API}/files/{sha256}", headers=headers, timeout=45)
+        if response.status_code == 200:
+            attrs = response.json().get("data", {}).get("attributes", {})
+            if isinstance(attrs, dict) and isinstance(attrs.get("last_analysis_stats"), dict):
+                return vt_summary(sha256, attrs.get("last_analysis_stats"), attrs.get("last_analysis_results"))
+        if response.status_code in (400, 404):
+            upload = requests.post(
+                f"{VIRUSTOTAL_API}/files",
+                headers=headers,
+                files={"file": (f"module-{sha256[:12]}.zip", data)},
+                timeout=180,
+            )
+            if upload.status_code in (200, 201):
+                analysis_id = str(upload.json().get("data", {}).get("id") or "")
+                deadline = time.monotonic() + 100
+                while analysis_id and time.monotonic() < deadline:
+                    time.sleep(15)
+                    poll = requests.get(
+                        f"{VIRUSTOTAL_API}/analyses/{analysis_id}",
+                        headers=headers,
+                        timeout=45,
+                    )
+                    if poll.status_code != 200:
+                        continue
+                    attrs = poll.json().get("data", {}).get("attributes", {})
+                    if str(attrs.get("status") or "") == "completed":
+                        return vt_summary(sha256, attrs.get("stats"), attrs.get("results"))
+        if response.status_code in (401, 403):
+            return {"summary": "病毒检测失败：VirusTotal API Key 无效或无权限", "link": "", "engines": []}
+        return {
+            "summary": "病毒检测结果生成中，请稍后刷新",
+            "link": f"https://www.virustotal.com/gui/file/{sha256}",
+            "engines": [],
+        }
+    except Exception as exc:  # noqa: BLE001 - review list must still be synced
+        return {"summary": f"病毒检测失败：{exc}", "link": "", "engines": []}
+
+
+def inspect_issue(body: str, number: int, token: str) -> dict[str, Any]:
+    urls = extract_attachment_urls(body)
+    if not urls:
+        return {
+            "virusSummary": "未找到模块包链接，无法检测",
+            "virusLink": "",
+            "securitySummary": "",
+            "securityDetails": [],
+        }
+    try:
+        data = download_attachment(urls[0], token)
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "virusSummary": f"无法读取模块包：{exc}",
+            "virusLink": "",
+            "securitySummary": "",
+            "securityDetails": [],
+        }
+    security = local_security_scan(collect_scan_text(data))
+    vt = virustotal_scan(data)
+    virus_summary = vt["summary"]
+    if not os.environ.get("VIRUSTOTAL_API_KEY", "").strip():
+        virus_summary = "未配置多引擎病毒检测；" + security["summary"]
+    details = list(vt.get("engines") or []) + security["details"]
+    return {
+        "virusSummary": virus_summary,
+        "virusLink": vt.get("link", ""),
+        "securitySummary": security["summary"],
+        "securityDetails": details,
+    }
+
+
+def fetch_open_uploads(existing: dict[int, dict], token: str) -> list[dict]:
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
@@ -57,25 +335,58 @@ def fetch_open_uploads() -> list[dict]:
             if not title.startswith("[模块上传]"):
                 continue
             body = str(item.get("body") or "")
+            number = int(item.get("number") or 0)
             labels = [
                 str(label.get("name") or "").strip()
                 for label in (item.get("labels") or [])
                 if isinstance(label, dict) and str(label.get("name") or "").strip()
             ]
             fallback = title.removeprefix("[模块上传]").strip()
-            result.append({
-                "number": int(item.get("number") or 0),
+            updated_at = str(item.get("updated_at") or "")
+            prev = existing.get(number)
+            if prev and prev.get("updatedAt") == updated_at and prev.get("virusSummary") and prev.get("securitySummary"):
+                scan = {key: prev.get(key) for key in ("virusSummary", "virusLink", "securitySummary", "securityDetails")}
+            else:
+                scan = inspect_issue(body, number, token)
+            entry = {
+                "number": number,
                 "title": title,
                 "author": str((item.get("user") or {}).get("login") or ""),
                 "url": str(item.get("html_url") or ""),
                 "labels": labels,
+                "updatedAt": updated_at,
                 "moduleName": section(body, "模块名称") or fallback or "未命名模块",
                 "intro": section(body, "模块介绍"),
-            })
+                "package": section(body, "模块包"),
+                "developer": section(body, "开发者"),
+                "authorLinks": section(body, "开发者关注链接"),
+                "systems": section(body, "支持的系统版本"),
+                "devices": section(body, "支持的机型"),
+                "scopeVersions": section(body, "支持的作用域版本"),
+                "openSource": section(body, "原始开源链接"),
+                "changelog": section(body, "更新日志"),
+            }
+            entry.update(scan)
+            result.append(entry)
         if len(items) < 100:
             break
         page += 1
     return result
+
+
+def load_existing_issues() -> dict[int, dict]:
+    api = f"https://gitee.com/api/v5/repos/{GITEE_REPO}/contents/{GITEE_PATH}"
+    try:
+        response = requests.get(api, params={"ref": GITEE_BRANCH}, timeout=30)
+        if response.status_code != 200:
+            return {}
+        info = response.json()
+        if not isinstance(info, dict) or not info.get("content"):
+            return {}
+        payload = json.loads(base64.b64decode(info["content"]).decode("utf-8"))
+        return {int(item["number"]): item for item in payload.get("issues", []) if isinstance(item, dict) and item.get("number")}
+    except Exception:
+        return {}
 
 
 def save_to_gitee(payload: dict) -> None:
@@ -108,9 +419,12 @@ def save_to_gitee(payload: dict) -> None:
 
 def main() -> int:
     try:
+        token = os.environ.get("GITHUB_TOKEN", "").strip()
+        if not token:
+            raise RuntimeError("缺少 GITHUB_TOKEN")
         payload = {
             "updatedAt": datetime.now(timezone.utc).isoformat(),
-            "issues": fetch_open_uploads(),
+            "issues": fetch_open_uploads(load_existing_issues(), token),
         }
         save_to_gitee(payload)
         return 0
