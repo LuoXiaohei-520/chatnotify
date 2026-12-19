@@ -184,9 +184,16 @@ def promote(module_id: str, beta_entry: dict[str, Any] | None = None) -> dict[st
                     f"测试版版本号必须高于正式版当前版本（正式版 versionCode={old_code}，测试版 versionCode={meta['versionCode']}）"
                 )
             if meta["versionCode"] == old_code:
-                canonical = pub.build_canonical_package(meta, dex)
-                file_md5 = hashlib.md5(canonical).hexdigest()
-                if str(existing.get("md5") or "").lower() != file_md5:
+                response = requests.get(
+                    f"{pub.DOWNLOAD_BASE}/{module_id}.zip",
+                    params={"t": int(time.time() * 1000)},
+                    headers={"Cache-Control": "no-cache", "Pragma": "no-cache"},
+                    timeout=90,
+                )
+                if response.status_code != 200:
+                    raise pub.PublishError(f"读取正式版模块包失败（HTTP {response.status_code}）")
+                stable_meta, stable_dex = pub.load_package(response.content)
+                if pub.public_meta(stable_meta) != pub.public_meta(meta) or stable_dex != dex:
                     raise pub.PublishError(
                         f"正式版已存在相同版本号但内容不同的模块包（versionCode={old_code}），请先提升测试版版本号"
                     )
@@ -195,8 +202,8 @@ def promote(module_id: str, beta_entry: dict[str, Any] | None = None) -> dict[st
                     "name": existing.get("name") or meta["name"],
                     "version": str(existing.get("version") or meta["version"]).strip(),
                     "versionCode": old_code,
-                    "size": int(existing.get("size") or len(canonical)),
-                    "md5": file_md5,
+                    "size": int(existing.get("size") or len(response.content)),
+                    "md5": str(existing.get("md5") or hashlib.md5(response.content).hexdigest()).lower(),
                     "downloadUrl": str(existing.get("downloadUrl") or f"{pub.DOWNLOAD_BASE}/{module_id}.zip"),
                 }
     if result is None:
