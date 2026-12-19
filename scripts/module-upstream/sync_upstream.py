@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""检测已绑定开源仓库的新版本，自动适配、校验并在全部通过后发布到正式版。"""
+"""检测已绑定开源仓库的新版本与默认分支提交，适配校验后先发布到测试版并通知上传开发者。"""
 
 from __future__ import annotations
 
@@ -25,8 +25,14 @@ import publish_module as pub  # noqa: E402
 STABLE_REPO = os.environ.get("PROMOTE_TARGET_REPO", "LuoXiaohei520/chatnotify-modules")
 STABLE_BRANCH = os.environ.get("PROMOTE_TARGET_BRANCH", "master")
 STABLE_RAW_BASE = os.environ.get(
-    "PROMOTE_TARGET_RAW_BASE",
+    "STABLE_RAW_BASE",
     f"https://gitee.com/{STABLE_REPO}/raw/{STABLE_BRANCH}",
+).rstrip("/")
+BETA_REPO = os.environ.get("BETA_REPO", "LuoXiaohei520/chatnotify-modules-beta")
+BETA_BRANCH = os.environ.get("BETA_BRANCH", "master")
+BETA_RAW_BASE = os.environ.get(
+    "BETA_RAW_BASE",
+    f"https://gitee.com/{BETA_REPO}/raw/{BETA_BRANCH}",
 ).rstrip("/")
 GITHUB_REPOSITORY = os.environ.get("GITHUB_REPOSITORY", "LuoXiaohei-520/chatnotify").strip()
 GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "").strip()
@@ -35,7 +41,8 @@ STATE_PATH = ROOT / ".github" / "upstream-state.json"
 BINDINGS_PATH = ROOT / "scripts" / "module-upstream" / "upstreams.json"
 
 
-def github_request(method: str, url: str, *, json_body: dict[str, Any] | None = None) -> requests.Response:
+def github_request(method: str, url: str, *, json_body: dict[str, Any] | None = None,
+                   params: dict[str, Any] | None = None) -> requests.Response:
     headers = {
         "Accept": "application/vnd.github+json",
         "User-Agent": "ChatNotify-Upstream-Sync",
@@ -43,7 +50,7 @@ def github_request(method: str, url: str, *, json_body: dict[str, Any] | None = 
     }
     if GITHUB_TOKEN:
         headers["Authorization"] = f"Bearer {GITHUB_TOKEN}"
-    return requests.request(method, url, headers=headers, json=json_body, timeout=45)
+    return requests.request(method, url, headers=headers, json=json_body, params=params, timeout=45)
 
 
 def load_state() -> dict[str, Any]:
@@ -66,9 +73,9 @@ def version_number(text: str) -> str:
     return match.group(0) if match else ""
 
 
-def fetch_stable_index() -> dict[str, dict[str, Any]]:
+def fetch_index(raw_base: str, label: str) -> dict[str, dict[str, Any]]:
     response = requests.get(
-        f"{STABLE_RAW_BASE}/modules.json",
+        f"{raw_base}/modules.json",
         params={"t": int(time.time() * 1000)},
         headers={"Cache-Control": "no-cache", "Pragma": "no-cache"},
         timeout=45,
@@ -77,7 +84,7 @@ def fetch_stable_index() -> dict[str, dict[str, Any]]:
     data = response.json()
     modules = data.get("modules") if isinstance(data, dict) else None
     if not isinstance(modules, list):
-        raise RuntimeError("正式版模块索引格式无效")
+        raise RuntimeError(f"{label}模块索引格式无效")
     return {
         str(item.get("id")): item
         for item in modules
@@ -87,20 +94,28 @@ def fetch_stable_index() -> dict[str, dict[str, Any]]:
 
 def fetch_latest_release(binding: dict[str, Any]) -> dict[str, Any]:
     repo = str(binding["repo"]).strip()
-    session = github_request("GET", f"https://api.github.com/repos/{repo}/releases/latest")
-    if session.status_code == 200:
-        data = session.json()
+    response = github_request("GET", f"https://api.github.com/repos/{repo}/releases/latest")
+    if response.status_code == 200:
+        data = response.json()
         if isinstance(data, dict):
             tag = str(data.get("tag_name") or data.get("name") or "").strip()
             if tag:
+                assets = []
+                for asset in data.get("assets") or []:
+                    if isinstance(asset, dict) and asset.get("browser_download_url"):
+                        assets.append({
+                            "name": str(asset.get("name") or ""),
+                            "url": str(asset.get("browser_download_url") or ""),
+                        })
                 return {
                     "tag": tag,
                     "name": str(data.get("name") or tag),
                     "zipballUrl": str(data.get("zipball_url") or ""),
                     "htmlUrl": str(data.get("html_url") or binding.get("url") or ""),
+                    "assets": assets,
                 }
-    if session.status_code not in (200, 404):
-        raise RuntimeError(f"读取 GitHub Release 失败：HTTP {session.status_code}")
+    if response.status_code not in (200, 404):
+        raise RuntimeError(f"读取 GitHub Release 失败：HTTP {response.status_code}")
     tags = github_request("GET", f"https://api.github.com/repos/{repo}/tags?per_page=1")
     if tags.status_code != 200:
         raise RuntimeError(f"读取 GitHub Tag 失败：HTTP {tags.status_code}")
@@ -115,13 +130,36 @@ def fetch_latest_release(binding: dict[str, Any]) -> dict[str, Any]:
         "name": tag,
         "zipballUrl": f"https://api.github.com/repos/{repo}/zipball/{tag}",
         "htmlUrl": str(binding.get("url") or ""),
+        "assets": [],
     }
 
 
-def download_archive(release: dict[str, Any], destination: Path) -> None:
-    url = release.get("zipballUrl")
+def fetch_head_commit(repo: str) -> dict[str, Any]:
+    response = github_request(
+        "GET",
+        f"https://api.github.com/repos/{repo}/commits",
+        params={"per_page": 1},
+    )
+    if response.status_code != 200:
+        raise RuntimeError(f"读取默认分支提交失败：HTTP {response.status_code}")
+    data = response.json()
+    if not isinstance(data, list) or not data or not isinstance(data[0], dict):
+        return {}
+    item = data[0]
+    commit = item.get("commit") if isinstance(item.get("commit"), dict) else {}
+    message = str(commit.get("message") or "").splitlines()[0]
+    author = commit.get("author") if isinstance(commit.get("author"), dict) else {}
+    return {
+        "sha": str(item.get("sha") or ""),
+        "message": message[:160],
+        "date": str(author.get("date") or ""),
+        "htmlUrl": str(item.get("html_url") or ""),
+    }
+
+
+def download_archive(url: str, destination: Path) -> None:
     if not url:
-        raise RuntimeError("上游 Release 没有源码包地址")
+        raise RuntimeError("上游没有源码包地址")
     headers = {"User-Agent": "ChatNotify-Upstream-Sync"}
     if GITHUB_TOKEN:
         headers["Authorization"] = f"Bearer {GITHUB_TOKEN}"
@@ -142,14 +180,16 @@ def ensure_label(name: str, color: str, description: str) -> None:
         )
 
 
-def notify_issue(binding: dict[str, Any], release: dict[str, Any], current: dict[str, Any], message: str) -> None:
+def uploader_mention(binding: dict[str, Any], current: dict[str, Any] | None) -> str:
+    login = str(binding.get("uploader") or (current or {}).get("uploader") or "").strip().lstrip("@")
+    return f"@{login} " if login else ""
+
+
+def notify_issue(binding: dict[str, Any], title: str, label: str, color: str, description: str, body: str) -> None:
     if not GITHUB_TOKEN:
-        print(f"[{binding['id']}] {message}", file=sys.stderr)
+        print(f"[{binding['id']}] {title}", file=sys.stderr)
         return
-    label = "上游更新"
-    ensure_label(label, "1D76DB", "开源上游仓库发布新版本，等待适配与校验")
-    module_id = str(binding["id"])
-    title = f"[上游更新待适配] {module_id} {release['tag']}"
+    ensure_label(label, color, description)
     query = f"repo:{GITHUB_REPOSITORY} is:issue is:open in:title \"{title}\""
     response = requests.get(
         "https://api.github.com/search/issues",
@@ -165,16 +205,6 @@ def notify_issue(binding: dict[str, Any], release: dict[str, Any], current: dict
     if response.status_code == 200:
         items = response.json().get("items") or []
         existing = next((item for item in items if isinstance(item, dict) and item.get("title") == title), None)
-    body = (
-        f"## 上游新版本待适配：{module_id}\n\n"
-        f"- 上游仓库：{binding.get('url')}\n"
-        f"- 最新版本：`{release.get('tag')}`（{release.get('name')}）\n"
-        f"- 上游页面：{release.get('htmlUrl')}\n"
-        f"- 正式版当前版本：{current.get('version')}（{current.get('versionCode')}）\n\n"
-        f"### 未自动发布的原因\n\n{message}\n\n"
-        "### 发布门禁\n\n"
-        "只有对应适配器重新生成模块包，并通过模块加载、版本号、Hook/设置自检脚本后才会发布到正式版；不会直接覆盖线上模块。"
-    )
     if existing:
         github_request(
             "POST",
@@ -189,7 +219,8 @@ def notify_issue(binding: dict[str, Any], release: dict[str, Any], current: dict
         )
 
 
-def run_adapter(binding: dict[str, Any], release: dict[str, Any], current: dict[str, Any], work: Path) -> dict[str, Any]:
+def run_adapter(binding: dict[str, Any], release: dict[str, Any], source_url: str,
+                source_ref: str, current: dict[str, Any], work: Path) -> dict[str, Any]:
     module_id = str(binding["id"])
     adapter_value = str(binding.get("adapter") or "").strip()
     if not adapter_value:
@@ -199,7 +230,7 @@ def run_adapter(binding: dict[str, Any], release: dict[str, Any], current: dict[
         raise RuntimeError(f"缺少适配器脚本：{adapter_value}")
     upstream = work / "upstream"
     upstream.mkdir(parents=True, exist_ok=True)
-    download_archive(release, upstream)
+    download_archive(source_url, upstream)
     meta_path = work / "stable-meta.json"
     meta_path.write_text(json.dumps(current, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     output_dir = work / "dist"
@@ -208,7 +239,9 @@ def run_adapter(binding: dict[str, Any], release: dict[str, Any], current: dict[
     env = dict(os.environ)
     env.update({
         "UPSTREAM_DIR": str(upstream),
-        "UPSTREAM_TAG": str(release.get("tag") or ""),
+        "UPSTREAM_TAG": source_ref,
+        "UPSTREAM_REPO": str(binding.get("repo") or ""),
+        "UPSTREAM_ASSETS_JSON": json.dumps(release.get("assets") or [], ensure_ascii=False),
         "MODULE_ID": module_id,
         "OUTPUT_ZIP": str(output_zip),
         "STABLE_META_JSON": str(meta_path),
@@ -225,7 +258,7 @@ def run_adapter(binding: dict[str, Any], release: dict[str, Any], current: dict[
         raise RuntimeError(f"模块包 id 为 {meta.get('id')}，与绑定模块 {module_id} 不一致")
     current_code = int(current.get("versionCode") or 0)
     if int(meta.get("versionCode") or 0) <= current_code:
-        raise RuntimeError(f"新模块 versionCode={meta.get('versionCode')} 未大于正式版当前 {current_code}")
+        raise RuntimeError(f"新模块 versionCode={meta.get('versionCode')} 未大于当前版本 {current_code}")
     verify = adapter.with_name(adapter.stem + "_verify.py")
     if not verify.is_file():
         raise RuntimeError(f"缺少逐项校验脚本：{verify.relative_to(ROOT)}")
@@ -235,66 +268,133 @@ def run_adapter(binding: dict[str, Any], release: dict[str, Any], current: dict[
     return {"meta": meta, "dex": dex, "changelog": str(meta.get("updateLog") or "")}
 
 
-def publish_stable(binding: dict[str, Any], release: dict[str, Any], built: dict[str, Any]) -> dict[str, Any]:
-    pub.GITEE_REPO = STABLE_REPO
-    pub.GITEE_BRANCH = STABLE_BRANCH
-    pub.RAW_BASE = STABLE_RAW_BASE
-    pub.DOWNLOAD_BASE = f"{STABLE_RAW_BASE}/modules"
+def publish_beta(binding: dict[str, Any], release: dict[str, Any], built: dict[str, Any]) -> dict[str, Any]:
+    pub.GITEE_REPO = BETA_REPO
+    pub.GITEE_BRANCH = BETA_BRANCH
+    pub.RAW_BASE = BETA_RAW_BASE
+    pub.DOWNLOAD_BASE = f"{BETA_RAW_BASE}/modules"
     changelog = built.get("changelog") or f"自动同步上游 {binding['repo']} {release['tag']}"
     return pub.publish(built["meta"], built["dex"], changelog)
 
 
+def issue_body(binding: dict[str, Any], current: dict[str, Any], release: dict[str, Any], reason: str) -> str:
+    mention = uploader_mention(binding, current)
+    target = "测试版" if current.get("_channel") == "beta" else "正式版"
+    return (
+        f"{mention}\n\n## 上游更新待适配：{binding['id']}\n\n"
+        f"- 上游仓库：{binding.get('url')}\n"
+        f"- 检测到的版本：`{release.get('tag')}`（{release.get('name')}）\n"
+        f"- 上游页面：{release.get('htmlUrl')}\n"
+        f"- 当前{target}版本：{current.get('version')}（{current.get('versionCode')}）\n\n"
+        f"### 未自动发布的原因\n\n{reason}\n\n"
+        "### 发布门禁\n\n"
+        "适配成功并通过版本号、包结构与 Hook/设置自检后，才会先发布到测试版仓库；不会直接覆盖正式版。"
+    )
+
+
+def branch_issue_body(binding: dict[str, Any], current: dict[str, Any], head: dict[str, Any], reason: str) -> str:
+    mention = uploader_mention(binding, current)
+    return (
+        f"{mention}\n\n## 上游默认分支有新提交：{binding['id']}\n\n"
+        f"- 上游仓库：{binding.get('url')}\n"
+        f"- 最新提交：`{head.get('sha', '')[:12]}` {head.get('message', '')}\n"
+        f"- 提交页面：{head.get('htmlUrl')}\n"
+        f"- 当前测试版版本：{current.get('version', '未发布')}（{current.get('versionCode', 0)}）\n\n"
+        f"### 处理结果\n\n{reason}\n\n"
+        "已记录本次提交；上游发布新版本或适配成功后仍会先发布到测试版。"
+    )
+
+
 def main() -> int:
     bindings = json.loads(BINDINGS_PATH.read_text(encoding="utf-8")).get("modules") or []
-    stable = fetch_stable_index()
+    stable = fetch_index(STABLE_RAW_BASE, "正式版")
+    beta = fetch_index(BETA_RAW_BASE, "测试版")
     state = load_state()
     failed = False
     for binding in bindings:
         module_id = str(binding.get("id") or "").strip()
-        if not module_id or module_id not in stable:
+        if not module_id or (module_id not in stable and module_id not in beta):
             continue
-        current = stable[module_id]
+        current = dict(beta.get(module_id) or stable.get(module_id) or {})
+        current["_channel"] = "beta" if module_id in beta else "stable"
+        stable_item = stable.get(module_id)
+        if stable_item and int(stable_item.get("versionCode") or 0) > int(current.get("versionCode") or 0):
+            current = dict(stable_item)
+            current["_channel"] = "stable"
+        entry = state.get(module_id) if isinstance(state.get(module_id), dict) else {}
+        release_handled = False
         try:
             release = fetch_latest_release(binding)
-            if not release:
-                print(f"[{module_id}] 上游没有 Release 或 Tag，跳过")
-                continue
-            tag = release["tag"]
-            entry = state.get(module_id) if isinstance(state.get(module_id), dict) else {}
-            if FORCE_ID != module_id:
-                if entry.get("syncedTag") == tag or entry.get("notifiedTag") == tag:
-                    continue
+            tag = str(release.get("tag") or "") if release else ""
+            if tag:
                 upstream_version = version_number(tag)
                 current_version = version_number(str(current.get("version") or ""))
-                if upstream_version and upstream_version == current_version:
-                    state[module_id] = {
+                need_release = FORCE_ID == module_id or (entry.get("syncedTag") != tag and upstream_version != current_version)
+                if not need_release:
+                    entry.update({
                         "repo": binding.get("repo"), "syncedTag": tag,
                         "notifiedTag": "", "checkedAt": int(time.time()),
-                    }
-                    continue
-            with tempfile.TemporaryDirectory(prefix=f"upstream-{module_id}-") as temp:
-                work = Path(temp)
-                try:
-                    built = run_adapter(binding, release, current, work)
-                    result = publish_stable(binding, release, built)
-                    state[module_id] = {
-                        "repo": binding.get("repo"), "syncedTag": tag,
-                        "notifiedTag": "", "versionCode": result.get("versionCode"),
-                        "checkedAt": int(time.time()),
-                    }
-                    print(f"[{module_id}] 已自动适配并发布正式版 {result.get('version')}（{result.get('versionCode')}）")
-                except Exception as exc:  # noqa: BLE001 - 记录所有适配失败并阻止发布
-                    failed = True
-                    message = str(exc)
-                    notify_issue(binding, release, current, message)
-                    state[module_id] = {
-                        "repo": binding.get("repo"), "syncedTag": entry.get("syncedTag", ""),
-                        "notifiedTag": tag, "checkedAt": int(time.time()),
-                    }
-                    print(f"[{module_id}] 上游 {tag} 未自动发布：{message}", file=sys.stderr)
+                    })
+                else:
+                    release_handled = True
+                    with tempfile.TemporaryDirectory(prefix=f"upstream-{module_id}-") as temp:
+                        work = Path(temp)
+                        try:
+                            built = run_adapter(binding, release, release.get("zipballUrl", ""), tag, current, work)
+                            result = publish_beta(binding, release, built)
+                            entry.update({
+                                "repo": binding.get("repo"), "syncedTag": tag,
+                                "notifiedTag": "", "betaVersionCode": result.get("versionCode"),
+                                "checkedAt": int(time.time()),
+                            })
+                            print(f"[{module_id}] 已自动适配并发布测试版 {result.get('version')}（{result.get('versionCode')}）")
+                        except Exception as exc:  # noqa: BLE001 - 记录所有适配失败并阻止发布
+                            failed = True
+                            message = str(exc)
+                            title = f"[上游更新待适配] {module_id} {tag}"
+                            notify_issue(binding, title, "上游更新", "1D76DB", "开源上游仓库发布新版本，等待适配与校验",
+                                         issue_body(binding, current, release, message))
+                            entry.update({
+                                "repo": binding.get("repo"), "syncedTag": entry.get("syncedTag", ""),
+                                "notifiedTag": tag, "checkedAt": int(time.time()),
+                            })
+                            print(f"[{module_id}] 上游 {tag} 未自动发布：{message}", file=sys.stderr)
         except Exception as exc:  # noqa: BLE001
             failed = True
-            print(f"[{module_id}] 检查上游失败：{exc}", file=sys.stderr)
+            print(f"[{module_id}] 检查上游版本失败：{exc}", file=sys.stderr)
+
+        try:
+            head = fetch_head_commit(str(binding["repo"]))
+            sha = str(head.get("sha") or "")
+            old_sha = str(entry.get("headSha") or "")
+            entry["headSha"] = sha
+            entry["headMessage"] = head.get("message", "")
+            entry["headDate"] = head.get("date", "")
+            entry["checkedAt"] = int(time.time())
+            if sha and old_sha and sha != old_sha and not release_handled:
+                with tempfile.TemporaryDirectory(prefix=f"upstream-head-{module_id}-") as temp:
+                    work = Path(temp)
+                    branch_release = {
+                        "tag": f"branch-{sha[:7]}", "name": head.get("message", ""),
+                        "htmlUrl": head.get("htmlUrl", ""), "assets": [],
+                    }
+                    try:
+                        built = run_adapter(binding, branch_release,
+                                            f"https://api.github.com/repos/{binding['repo']}/zipball/{sha}",
+                                            f"branch-{sha[:7]}", current, work)
+                        result = publish_beta(binding, branch_release, built)
+                        entry["headSyncedSha"] = sha
+                        print(f"[{module_id}] 默认分支 {sha[:7]} 已适配并发布测试版 {result.get('version')}")
+                    except Exception as exc:  # noqa: BLE001
+                        title = f"[上游分支更新] {module_id} {sha[:7]}"
+                        notify_issue(binding, title, "上游更新", "1D76DB", "开源上游仓库默认分支有新提交",
+                                     branch_issue_body(binding, current, head, str(exc)))
+                        print(f"[{module_id}] 默认分支 {sha[:7]} 未自动发布：{exc}", file=sys.stderr)
+            elif FORCE_ID == module_id and sha and not old_sha:
+                print(f"[{module_id}] 已记录默认分支提交 {sha[:7]}")
+        except Exception as exc:  # noqa: BLE001
+            print(f"[{module_id}] 检查默认分支提交失败：{exc}", file=sys.stderr)
+        state[module_id] = entry
     save_state(state)
     return 1 if failed else 0
 
