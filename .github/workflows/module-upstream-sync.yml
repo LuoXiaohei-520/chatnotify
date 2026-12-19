@@ -1,0 +1,47 @@
+name: 同步开源上游模块
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      force_id:
+        description: 强制重新检查的模块 ID（可选）
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: module-upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 安装依赖
+        run: python -m pip install --disable-pip-version-check requests
+      - name: 检查上游并自动适配校验
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          FORCE_ID: ${{ github.event.inputs.force_id }}
+        run: python scripts/module-upstream/sync_upstream.py
+      - name: 保存上游检查状态
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .github/upstream-state.json || true
+          if ! git diff --cached --quiet; then
+            git commit -m "记录上游版本检查状态"
+            git push
+          fi
