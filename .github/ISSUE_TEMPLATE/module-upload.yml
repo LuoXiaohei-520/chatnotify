@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        把编译好的 APK 或源码 zip 传到「模块包」即可：模块名称、介绍、版本、入口会自动读取，不用自己准备 module.json 和 classes.dex。
+        把编译好的 APK 或源码 zip 传到「模块包」即可，然后下方的各种模块信息建议也填写上。上面的“［模块上传］”请不要动它！
   - type: textarea
     id: package
     attributes:
@@ -19,7 +19,7 @@ body:
     attributes:
       label: 模块名称
       description: 选填；不填读取源码/APK 的应用名或 module.json 的 name。
-      placeholder: 例如：iQOO游戏肩键解锁模块
+      placeholder: 例如：对话通知
     validations:
       required: false
   - type: textarea
@@ -27,7 +27,7 @@ body:
     attributes:
       label: 模块介绍
       description: 选填；会显示在模块列表和详情页，不填读取源码/APK 或 module.json 的 description。
-      placeholder: 例如：解锁游戏肩键，支持自定义触发方式。
+      placeholder: 例如：在OriginOS的系统界面上把第三方社交应用的通知统一改写为OriginOS对话样式（头像、通知图标、标题、正文）、遵循vivo 开发者文档标准规范：另有扩展模块，可为用户提供丰富的功能扩展服务。
     validations:
       required: false
   - type: input
@@ -58,16 +58,16 @@ body:
     id: devices
     attributes:
       label: 支持的机型
-      description: 选填；例如 vivo X200 Pro，多个用逗号隔开，不填读取 devices。
-      placeholder: 例如：支持肩键的机型、vivo X200 Pro
+      description: 选填；例如 全机型、iQOO 15 Ultra，多个用逗号隔开，不填读取 devices。
+      placeholder: 例如：全机型、iQOO 15 Ultra
     validations:
       required: false
   - type: input
     id: scope_versions
     attributes:
       label: 支持的作用域版本
-      description: 选填；例如 游戏魔盒 V15.0.08.02_de，多个用逗号隔开，不填读取 scopeVersions。
-      placeholder: 例如：游戏魔盒V15.0.08.02_de
+      description: 选填；例如 系统界面：OriginOS 6/7（未限定小版本），多个用逗号隔开，不填读取 scopeVersions。
+      placeholder: 例如：系统界面：OriginOS 6/7（未限定小版本）
     validations:
       required: false
   - type: input
@@ -75,7 +75,7 @@ body:
     attributes:
       label: 原始开源链接
       description: 选填；正式版模块会绑定该开源项目，上游发布新版本后自动检查并尝试适配。
-      placeholder: 例如：https://github.com/LuZe0y/FucSuperX
+      placeholder: 例如：https://github.com/LuoXiaohei-520/chatnotify/releases
     validations:
       required: false
   - type: textarea
@@ -85,7 +85,7 @@ body:
       description: 选填；一行一条。
       placeholder: |
         例如：
-        新增充电提示样式
-        修复通知图标不显示
+        1.新增扩展模块，即下即用，为用户提供丰富的扩展模块服务；
+        2.修复已知问题，优化用户体验。
     validations:
       required: false
