@@ -21,7 +21,7 @@ body:
     attributes:
       label: 开发者
       description: 选填；不填读取 module.json 的 author，没有就留空。
-      placeholder: 例如：陈破孩
+      placeholder: 例如：罗小黑
     validations:
       required: false
   - type: input
@@ -29,7 +29,7 @@ body:
     attributes:
       label: 开发者关注链接
       description: 选填；主页链接多个用空格隔开，不填读取 authorLinks。
-      placeholder: 例如：https://www.coolapk.com/u/912067
+      placeholder: 例如：https://www.coolapk.com/u/29628826
     validations:
       required: false
   - type: input
