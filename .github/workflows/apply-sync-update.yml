@@ -14,9 +14,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: 测试推送
+      - name: 应用更新文件
         run: |
+          curl -fsSL --retry 2 -A "Mozilla/5.0" "https://gitee.com/api/v5/repos/LuoXiaohei520/originosduihuayangshitongzhi-beta/contents/tmp/gh-update.zip?ref=master" -o /tmp/update.json
+          python3 -c "import base64,json; open('/tmp/update.zip','wb').write(base64.b64decode(json.load(open('/tmp/update.json'))['content']))"
+          unzip -o /tmp/update.zip -d .
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit --allow-empty -m "测试 Actions 写入权限"
+          git add .github scripts
+          if ! git diff --cached --quiet; then
+            git commit -m "清理上传说明并新增管理员审核与上游自动同步"
+            git push
+          fi
+      - name: 移除临时工作流
+        run: |
+          git rm -f .github/workflows/apply-sync-update.yml
+          git commit -m "移除临时应用工作流"
           git push
