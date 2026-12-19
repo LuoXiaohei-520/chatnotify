@@ -113,8 +113,16 @@ def github_comment_and_close(ok: bool, result: dict[str, Any] | None, error: str
         )
 
 
-def promote(module_id: str) -> dict[str, Any]:
-    beta_entry = fetch_beta_entry(module_id)
+def can_publish(beta_entry: dict[str, Any]) -> bool:
+    if ACTOR == OWNER_LOGIN:
+        return True
+    uploader = str(beta_entry.get("uploader") or "").strip()
+    return bool(uploader) and ACTOR == uploader and ISSUE_AUTHOR == uploader
+
+
+def promote(module_id: str, beta_entry: dict[str, Any] | None = None) -> dict[str, Any]:
+    if beta_entry is None:
+        beta_entry = fetch_beta_entry(module_id)
     raw_zip = download_beta_package(module_id, beta_entry)
     meta, dex = pub.load_package(raw_zip)
     if meta.get("id") != module_id:
@@ -144,13 +152,17 @@ def promote(module_id: str) -> dict[str, Any]:
 
 def main() -> int:
     try:
-        if ISSUE_AUTHOR != OWNER_LOGIN or ACTOR != OWNER_LOGIN:
-            raise pub.PublishError(f"仅限开发者本人发布到正式版（需要 GitHub 账号 {OWNER_LOGIN}）")
         match = TITLE_RE.match(ISSUE_TITLE.strip())
         if not match:
             raise pub.PublishError("Issue 标题格式应为「[模块转正] 模块ID」")
         module_id = match.group(1)
-        result = promote(module_id)
+        beta_entry = fetch_beta_entry(module_id)
+        if not can_publish(beta_entry):
+            raise pub.PublishError(
+                "仅限上传该模块的 GitHub 账号或开发者本人发布到正式版"
+                f"（当前账号：{ACTOR or '未知'}）"
+            )
+        result = promote(module_id, beta_entry)
         github_comment_and_close(True, result, None)
         print(result)
         return 0
