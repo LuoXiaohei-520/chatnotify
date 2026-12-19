@@ -1,26 +1,26 @@
 name: 上传扩展模块
-description: 上传打包好的模块 zip，自动检查并发布到测试版仓库
+description: 上传编译好的模块 APK，自动打包并发布到测试版仓库
 title: "[模块上传] "
 body:
   - type: markdown
     attributes:
       value: |
-        把模块打成 `.zip`：第一层直接有 `module.json` 和 `classes.dex`，不套文件夹，不超过 20MB，版本号要比上一版大。
+        把模块编译成 APK 即可：模块名、版本、入口会自动读取，不用自己准备 module.json 和 classes.dex。
 
-        别删标题开头的「[模块上传]」；填好下面几栏，点「Create」提交。成功后回 App 刷新「测试版」。
+        把 APK（或含 APK 的 zip）传到「模块包」，别删标题开头的「[模块上传]」，填好下面几栏后点「Create」。成功后回 App 刷新「测试版」。
   - type: textarea
     id: package
     attributes:
       label: 模块包
-      description: 点回形针选 zip，上传完保留 github.com 链接。
-      placeholder: 点这里添加 zip，上传完成后出现链接再继续下面。
+      description: 点回形针选编译好的 APK，或把 APK 打进 zip 上传；上传完保留 github.com 链接。
+      placeholder: 点这里添加 APK 或 zip，上传完成后出现链接再继续下面。
     validations:
       required: true
   - type: input
     id: developer
     attributes:
       label: 开发者
-      description: 选填；不填读取 module.json 的 author，没有就留空。
+      description: 选填；不填读取 APK 或 module.json 的 author，没有就留空。
       placeholder: 例如：罗小黑
     validations:
       required: false
