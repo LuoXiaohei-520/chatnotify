@@ -2126,6 +2126,13 @@ def main() -> int:
             return 0
         ensure_approval_label()
         vt = virustotal_scan(canonical, f"{meta['id']}.zip")
+        if vt.get("malicious", 0) > 0:
+            remove_approval_label()
+            engines = "、".join(vt.get("maliciousEngines") or [])
+            raise PublishError(
+                f"VirusTotal 检测到 {vt.get('malicious')} 个引擎报毒，已阻止发布"
+                + (f"：{engines}" if engines else "")
+            )
         if not github_comment_approved(issue_context):
             github_post_review(format_pending_review(meta, security, vt, author))
             print(json.dumps({
@@ -2140,12 +2147,6 @@ def main() -> int:
             return 0
         approved = True
         try:
-            if vt.get("malicious", 0) > 0:
-                engines = "、".join(vt.get("maliciousEngines") or [])
-                raise PublishError(
-                    f"VirusTotal 检测到 {vt.get('malicious')} 个引擎报毒，已阻止发布"
-                    + (f"：{engines}" if engines else "")
-                )
             result = publish(meta, dex, changelog)
         finally:
             if approved:
