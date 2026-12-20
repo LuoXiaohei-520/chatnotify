@@ -20,6 +20,7 @@ import requests
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "module-upload"))
+import atomic_index as atomic  # noqa: E402
 import publish_module as pub  # noqa: E402
 
 STABLE_REPO = os.environ.get("PROMOTE_TARGET_REPO", "LuoXiaohei520/chatnotify-modules")
@@ -274,7 +275,7 @@ def publish_beta(binding: dict[str, Any], release: dict[str, Any], built: dict[s
     pub.RAW_BASE = BETA_RAW_BASE
     pub.DOWNLOAD_BASE = f"{BETA_RAW_BASE}/modules"
     changelog = built.get("changelog") or f"自动同步上游 {binding['repo']} {release['tag']}"
-    return pub.publish(built["meta"], built["dex"], changelog)
+    return atomic.publish_with_atomic_index(pub, pub.publish, built["meta"], built["dex"], changelog)
 
 
 
