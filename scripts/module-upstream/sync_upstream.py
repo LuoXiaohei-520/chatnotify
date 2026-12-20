@@ -289,6 +289,7 @@ ADAPTER_RULES = """
 5. **热切换元数据不能丢失**：适配源码快照的 `module.json` 声明 `hotToggle: true` 时，必须用 `_common.preserve_hot_toggle` 把 `hotToggle`/`hotOff` 带入发布包；禁止只沿用正式版索引旧元数据导致字段丢失，否则宿主关闭/开启/删除模块会调用 `killScopes` 自动重启系统界面。FucSuperX、OriginModifier 适配器必须在快照缺少 `hotToggle=true` 时报错；verify 必须确认 `hotToggle=true` 且 DEX 含 `MODULE_EVENT`、`host_enabled` 热切换接收器标记（FucSuperX 还要含 `conf receiver ready`）。
 6. **跨进程 Context 必须回退原 Context**：SystemUI 的 `getApplicationContext()` 可能为 null，禁止把空结果保存为桥接 Context 或在未挂接时抑制原生悬浮通知；`origin-notify-island.py` 保留 `attached using raw context`，verify 检查该标记存在且 `listener.getApplicationContext` 不存在。
 7. **通知正文不能空覆盖、设置必须实时同步**：通知上岛必须跳过空 `EXTRA_BIG_TEXT` / 空 `EXTRA_MESSAGES` 项并回退 `EXTRA_TEXT`，否则展开卡片正文空白；`Prefs` 必须监听 `io.github.luoxiaohei_520.chatnotify.MODULE_EVENT` 的 `settings` JSON 并按 `id` 更新快照、通知 listener，`enabled` 同时受 `host_enabled` 约束，`SourceBridge`/`IslandHost` attach 后调用 `Prefs.attach(context)`，否则原生岛常驻等设置不生效。`origin-notify-island.py` 必须保留 `patch_body_extraction`、`patch_attach_context`、`patch_host_attach`；verify 必须检查 `Notification body fallback used`、`io.github.luoxiaohei_520.chatnotify.MODULE_EVENT`、`host_enabled` 与 `notify_resident`，并同步发布 `notify-island-helpers.zip`。
+8. **修复默认验收并写入机器人**：每次提交修复后，如果用户没有反驳、也没有反馈仍有问题，就默认该修复已确认有效；必须立即把根因、修复与回归门禁写入 `FIX_LESSONS.md`、`AGENTS.md`、`.github/copilot-instructions.md`、本规则与对应校验脚本，无需等待用户再次明确确认。若用户后续反驳仍有问题，则继续修复并更新对应记录。
 """
 
 
