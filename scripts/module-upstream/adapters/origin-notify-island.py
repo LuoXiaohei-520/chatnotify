@@ -126,22 +126,100 @@ BODY_NEW = (
     '        android.os.Parcelable[] messages=x.getParcelableArray(Notification.EXTRA_MESSAGES);\n'
     '        if(messages!=null&&messages.length>0){\n'
     '            number=Math.max(number,messages.length);\n'
-    '            for(int i=messages.length-1;i>=0;i--){\n'
-    '                if(!(messages[i] instanceof Bundle))continue;\n'
-    '                Bundle b=(Bundle)messages[i];\n'
-    '                String text=bounded(b.getCharSequence("text"),4000);\n'
-    '                if(text.isEmpty())continue;\n'
-    '                if(!text.equals(body))bodyFallback=true;\n'
+    '            Bundle newest=null;long newestAt=Long.MIN_VALUE;\n'
+    '            for(android.os.Parcelable item:messages){\n'
+    '                if(!(item instanceof Bundle))continue;\n'
+    '                Bundle b=(Bundle)item;long at=b.getLong("time",0L);\n'
+    '                if(newest==null||at>=newestAt){newest=b;newestAt=at;}\n'
+    '            }\n'
+    '            if(newest!=null){\n'
+    '                String text=bounded(newest.getCharSequence("text"),4000);\n'
+    '                android.app.Person person=newest.getParcelable("sender_person",android.app.Person.class);\n'
+    '                String sender=bounded(person==null?newest.getCharSequence("sender"):person.getName(),160);\n'
+    '                // QQ 等应用可能把表情/图片消息正文给成 "-"，此时保留 EXTRA_TEXT 的可见摘要。\n'
+    '                if((text.isEmpty()||"-".equals(text.trim()))&&!body.isEmpty()){text=body;bodyFallback=true;}\n'
     '                body=text;\n'
-    '                android.app.Person person=b.getParcelable("sender_person",android.app.Person.class);\n'
-    '                String sender=bounded(person==null?b.getCharSequence("sender"):person.getName(),160);\n'
     '                if(!sender.isEmpty())title=sender;\n'
-    '                fingerprint=b.getLong("time")+"\\n"+sender+"\\n"+body;\n'
-    '                break;\n'
+    '                fingerprint=newestAt+"\\n"+sender+"\\n"+body;\n'
     '            }\n'
     '        }\n'
-    '        if(bodyFallback&&!bodyFallbackLogged){bodyFallbackLogged=true;module.info("Notification body fallback used");}\n'
+    '        if(bodyFallback&&!bodyFallbackLogged){bodyFallbackLogged=true;module.info("Notification newest message selected; Notification body fallback used");}\n'
 )
+
+CARD_IMPORT_OLD = 'import android.text.TextUtils;\n'
+CARD_IMPORT_NEW = 'import android.text.TextPaint;\nimport android.text.TextUtils;\n'
+CARD_HANDLE_OLD = '        final int launchBackground=splashBackground(e.pkg);\n        LinearLayout box=new LinearLayout(ctx){\n'
+CARD_HANDLE_NEW = (
+    '        final int launchBackground=splashBackground(e.pkg);\n'
+    '        // ChatNotify adapter: 音乐卡非播放态偏矮，正文必须至少保留一行；空间不足先收手柄、再压顶部留白。\n'
+    '        final FrameLayout handleArea=new FrameLayout(ctx);\n'
+    '        LinearLayout box=new LinearLayout(ctx){\n'
+)
+CARD_MEASURE_OLD = (
+    '            @Override protected void onMeasure(int widthSpec,int heightSpec){\n'
+    '                // The OEM window includes the physical camera area. Keep the whole header\n'
+    '                // below it, even when WindowInsets are delivered after this card is created.\n'
+    '                WindowInsets insets=getRootWindowInsets();\n'
+    '                DisplayCutout cutout=insets==null?null:insets.getDisplayCutout();\n'
+    '                int safeTop=dp(32);\n'
+    '                if(cutout!=null){\n'
+    '                    View root=getRootView();int[] origin=new int[2];root.getLocationOnScreen(origin);\n'
+    '                    safeTop=Math.max(safeTop,cutout.getSafeInsetTop()+dp(4)-origin[1]-root.getPaddingTop());\n'
+    '                }\n'
+    '                if(getPaddingTop()!=safeTop)setPadding(dp(24),safeTop,dp(24),dp(4));\n'
+    '                super.onMeasure(widthSpec,heightSpec);\n'
+    '            }\n'
+)
+CARD_MEASURE_NEW = (
+    '            @Override protected void onMeasure(int widthSpec,int heightSpec){\n'
+    '                int height=MeasureSpec.getMode(heightSpec)==MeasureSpec.EXACTLY\n'
+    '                        ?MeasureSpec.getSize(heightSpec):musicCardHeight();\n'
+    '                int fixed=dp(28)+dp(34)+dp(4);\n'
+    '                boolean roomy=height-fixed-dp(16)>=dp(30)+dp(8);\n'
+    '                handleArea.setVisibility(roomy?View.VISIBLE:View.GONE);\n'
+    '                int handle=roomy?dp(16):0;\n'
+    '                int ceiling=Math.max(dp(8),height-fixed-handle-dp(30));\n'
+    '                int safeTop=Math.min(dp(32),ceiling);\n'
+    '                WindowInsets insets=getRootWindowInsets();\n'
+    '                DisplayCutout cutout=insets==null?null:insets.getDisplayCutout();\n'
+    '                if(cutout!=null){\n'
+    '                    View root=getRootView();int[] origin=new int[2];root.getLocationOnScreen(origin);\n'
+    '                    int below=cutout.getSafeInsetTop()+dp(4)-origin[1]-root.getPaddingTop();\n'
+    '                    safeTop=Math.max(safeTop,Math.min(below,ceiling));\n'
+    '                }\n'
+    '                if(getPaddingTop()!=safeTop)setPadding(dp(24),safeTop,dp(24),dp(4));\n'
+    '                super.onMeasure(widthSpec,heightSpec);\n'
+    '            }\n'
+)
+CARD_LAYOUT_OLD = '        box.setLayoutParams(new FrameLayout.LayoutParams(-1,musicCardHeight()));\n'
+CARD_LAYOUT_NEW = '        box.setLayoutParams(new FrameLayout.LayoutParams(-1,cardHeight(e.payload.getStringExtra("body"))));\n'
+CARD_SCROLL_OLD = '        ScrollView scroll=new ScrollView(ctx);scroll.setFillViewport(false);scroll.addView(body);\n'
+CARD_SCROLL_NEW = (
+    '        ScrollView scroll=new ScrollView(ctx);scroll.setFillViewport(false);scroll.setVerticalScrollBarEnabled(false);\n'
+    '        scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);scroll.addView(body);\n'
+)
+CARD_HANDLE_DECL_OLD = '        FrameLayout handleArea=new FrameLayout(ctx);box.addView(handleArea,new LinearLayout.LayoutParams(-1,dp(16)));\n'
+CARD_HANDLE_DECL_NEW = '        box.addView(handleArea,new LinearLayout.LayoutParams(-1,dp(16)));\n'
+CARD_HEIGHT_OLD = '    private int musicCardHeight(){\n'
+CARD_HEIGHT_NEW = (
+    '    /** 卡片高度跟着正文行数走：一行都不许被裁掉，超过七行再交给卡片内滚动。 */\n'
+    '    private int cardHeight(String body){\n'
+    '        int base=musicCardHeight();\n'
+    '        if(body==null||body.trim().isEmpty())return base;\n'
+    '        int width=Math.max(dp(120),ctx.getResources().getDisplayMetrics().widthPixels-dp(48));\n'
+    '        TextPaint paint=new TextPaint(TextPaint.ANTI_ALIAS_FLAG);\n'
+    '        paint.setTextSize(android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP,14,ctx.getResources().getDisplayMetrics()));\n'
+    '        android.text.StaticLayout layout=android.text.StaticLayout.Builder\n'
+    '                .obtain(body,0,body.length(),paint,width).setIncludePad(false).build();\n'
+    '        int lines=Math.min(layout.getLineCount(),7);\n'
+    '        int bodyHeight=lines*Math.round(paint.getFontMetricsInt(null)*1.12f)+dp(10);\n'
+    '        int total=dp(32)+dp(28)+bodyHeight+dp(34)+dp(16)+dp(4);\n'
+    '        return Math.max(base,Math.min(total,dp(250)));\n'
+    '    }\n'
+    '    private int musicCardHeight(){\n'
+)
+CARD_PROFILE_OLD = '        profile=originOs5?OriginProfile.OS5:density.originOs7?OriginProfile.OS7:OriginProfile.OS6;\n'
+CARD_PROFILE_NEW = CARD_PROFILE_OLD + '        host.module.info("Card height adaptive enabled");\n'
 
 
 def patch_attach_context(text: str) -> str:
@@ -163,13 +241,32 @@ def patch_attach_context(text: str) -> str:
 
 
 def patch_body_extraction(text: str) -> str:
-    """某些应用带空 EXTRA_BIG_TEXT 或空消息项，不能覆盖已有标题/正文，否则展开卡片正文为空。"""
-    if 'Notification body fallback used' in text:
+    """通知正文按最新一条消息提取，不能用空值或 QQ 的 "-" 占位覆盖已有正文。"""
+    if 'Notification newest message selected' in text:
         return text
     if BODY_FIELD_OLD not in text or BODY_OLD not in text:
         raise RuntimeError("上游 SourceBridge 的通知正文提取逻辑已变化，请核对空正文回退修复")
     text = text.replace(BODY_FIELD_OLD, BODY_FIELD_NEW, 1)
     return text.replace(BODY_OLD, BODY_NEW, 1)
+
+
+def patch_card_layout(text: str) -> str:
+    """展开卡片高度必须随正文行数增长，避免音乐卡偏矮时正文被挤成不可见的一条缝。"""
+    if 'Card height adaptive enabled' in text:
+        return text
+    if CARD_IMPORT_OLD not in text or CARD_HANDLE_OLD not in text or CARD_MEASURE_OLD not in text \
+            or CARD_LAYOUT_OLD not in text or CARD_SCROLL_OLD not in text \
+            or CARD_HANDLE_DECL_OLD not in text or CARD_HEIGHT_OLD not in text or CARD_PROFILE_OLD not in text:
+        raise RuntimeError("上游 NativeIsland 的展开卡片布局已变化，请核对卡片高度自适应与正文留白修复")
+    text = text.replace(CARD_IMPORT_OLD, CARD_IMPORT_NEW, 1)
+    text = text.replace(CARD_HANDLE_OLD, CARD_HANDLE_NEW, 1)
+    text = text.replace(CARD_MEASURE_OLD, CARD_MEASURE_NEW, 1)
+    text = text.replace(CARD_LAYOUT_OLD, CARD_LAYOUT_NEW, 1)
+    text = text.replace(CARD_SCROLL_OLD, CARD_SCROLL_NEW, 1)
+    text = text.replace(CARD_HANDLE_DECL_OLD, CARD_HANDLE_DECL_NEW, 1)
+    text = text.replace(CARD_HEIGHT_OLD, CARD_HEIGHT_NEW, 1)
+    text = text.replace(CARD_PROFILE_OLD, CARD_PROFILE_NEW, 1)
+    return text
 
 
 def patch_host_attach(text: str) -> str:
@@ -207,6 +304,8 @@ def main() -> int:
                 text = patch_body_extraction(text)
             if path.name == "IslandHost.java":
                 text = patch_host_attach(text)
+            if path.name == "NativeIsland.java":
+                text = patch_card_layout(text)
             (src / path.name).write_text(text, encoding="utf-8")
         helpers = work / "helpers"
         helpers.mkdir(parents=True)
