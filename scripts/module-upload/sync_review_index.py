@@ -363,7 +363,8 @@ def fetch_open_uploads(existing: dict[int, dict], token: str) -> list[dict]:
                 "systems": section(body, "支持的系统版本"),
                 "devices": section(body, "支持的机型"),
                 "scopeVersions": section(body, "支持的作用域版本"),
-                "openSource": section(body, "原始开源链接"),
+                "openSource": section(body, "开源项目声明"),
+                "upstreamUrl": section(body, "原始开源链接"),
                 "changelog": section(body, "更新日志"),
             }
             entry.update(scan)
