@@ -9,7 +9,6 @@ import os
 import re
 import sys
 import time
-from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import quote
 
@@ -133,21 +132,9 @@ def main() -> int:
         base.RAW_BASE = f"https://gitee.com/{repo}/raw/master"
         base.DOWNLOAD_BASE = f"https://gitee.com/{repo}/raw/master/modules"
 
-        index = base.fetch_index()
-        modules = index.get("modules") if isinstance(index.get("modules"), list) else []
-        target = next((item for item in modules if isinstance(item, dict) and item.get("id") == module_id), None)
-        name = str(target.get("name") or module_id) if isinstance(target, dict) else module_id
         message = f"下架扩展模块 {module_id}"
-        if target is not None:
-            modules.remove(target)
-            index["modules"] = modules
-            index["updatedAt"] = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
-            base.put_file(
-                "modules.json",
-                (json.dumps(index, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
-                message,
-            )
-
+        target = base.remove_module_entry(module_id, message)
+        name = str(target.get("name") or module_id) if isinstance(target, dict) else module_id
         paths = [f"modules/{module_id}.zip", f"source/{module_id}/module.json", f"source/{module_id}/classes.dex"]
         preview = str(target.get("preview") or "") if isinstance(target, dict) else ""
         preview_match = re.search(r"/raw/master/(images/[^?\s]+)", preview)
