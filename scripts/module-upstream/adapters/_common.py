@@ -19,6 +19,7 @@ import requests
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts" / "module-upload"))
 import publish_module as pub  # noqa: E402
+import compatibility_meta as compat  # noqa: E402
 
 
 def base_meta() -> dict[str, Any]:
@@ -144,6 +145,7 @@ def write_meta(meta: dict[str, Any], version: str, update_log: str) -> dict[str,
     meta = dict(meta)
     meta["version"] = version
     meta["versionCode"] = next_version_code(meta, version)
+    compat.fill_compatibility(meta)
     meta["updateLog"] = upstream_update_log(update_log)
     return meta
 

@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import compatibility_meta as compat
 import publish_module as base
 import sync_review_index as scan
 
@@ -91,6 +92,13 @@ def main() -> int:
         return result
 
     base.publish = publish_with_scan
+    original_apply_form_metadata = base.apply_form_metadata
+
+    def apply_form_metadata_with_defaults(meta: dict[str, Any], issue_body: str) -> None:
+        original_apply_form_metadata(meta, issue_body)
+        compat.fill_compatibility(meta)
+
+    base.apply_form_metadata = apply_form_metadata_with_defaults
     return base.main()
 
 
