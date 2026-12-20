@@ -14,6 +14,7 @@
 - 上游新增的“最终防线”、额外过滤或可选增强 Hook 安装失败时，只能记录日志并降级，禁止抛出异常终止主流程。
 - 已发生事故：OriginOS-Notify-Island 2.0.10 的 `NativeHeadsUpGuard.install` 失败会 `throw new IllegalStateException` 并中止 `SourceBridge.install`，导致整个通知上岛完全失效。
 - `origin-notify-island.py` 必须把该致命分支改为记录错误后继续；`origin-notify-island_verify.py` 必须检查 DEX 中存在 `continuing without final guard` 且不存在 `aborting SystemUI bridge`。
+- 跨进程桥接的 Context 获取必须有空兜底：SystemUI 的 `Context#getApplicationContext()` 可能返回 null，`SourceBridge.attach` 必须回退保存原始 Context（`attached using raw context`），通知回调直接 `attach(listener)`，禁止 `attach(listener.getApplicationContext())`。桥接未成功挂接（`context == null`）时禁止抑制原生悬浮通知，避免“悬浮通知被隐藏但原子岛无内容”。已发生事故：通知上岛 20013 前每次通知回调在 `Wire.register` 抛 NPE，采集桥接永远无法建立；`origin-notify-island.py` 必须保留该补丁，`origin-notify-island_verify.py` 必须检查 `attached using raw context` 存在且 `listener.getApplicationContext` 不存在。
 - 若上游代码结构变化导致补丁匹配失败，适配器必须抛错并让同步流程创建/更新 Issue 通知人工核对，禁止静默放过或盲目发布。
 
 ## 3. 每次同步的强制检查清单
