@@ -52,18 +52,40 @@ def is_clear(text: str) -> bool:
     return text.strip() in CLEAR_TOKENS
 
 
-def apply_edit_fields(meta: dict[str, Any], body: str) -> list[str]:
+def format_open_source(items: Any) -> str:
+    if not isinstance(items, list):
+        return ""
+    lines: list[str] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        url = str(item.get("url") or "").strip()
+        note = str(item.get("note") or "").strip()
+        if not url:
+            continue
+        line = f"{name} | {url}" if name else url
+        if note:
+            line += f" | {note}"
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def apply_edit_fields(meta: dict[str, Any], body: str, old: dict[str, Any]) -> list[str]:
     changed: list[str] = []
 
     name = section_text(body, "模块名称")
-    if name and meta.get("name") != name:
+    if name != str(old.get("name") or ""):
+        if not name.strip():
+            raise pub.PublishError("「模块名称」不能为空")
         if len(name) > 100:
             raise pub.PublishError("「模块名称」最多填 100 个字")
         meta["name"] = name
         changed.append("模块名称")
 
     intro = section_text(body, "模块介绍")
-    if intro and (meta.get("summary") != intro or meta.get("description") != intro):
+    old_intro = str(old.get("summary") or old.get("description") or "")
+    if intro != old_intro:
         if len(intro) > 2000:
             raise pub.PublishError("「模块介绍」最多填 2000 个字")
         meta["summary"] = intro
@@ -71,38 +93,40 @@ def apply_edit_fields(meta: dict[str, Any], body: str) -> list[str]:
         changed.append("模块介绍")
 
     author = section_text(body, "开发者")
-    if author and meta.get("author") != author:
+    if author != str(old.get("author") or ""):
         if len(author) > 100:
             raise pub.PublishError("「开发者」最多填 100 个字")
         meta["author"] = author
         changed.append("开发者")
 
+    old_links = pub.normalize_author_links(old.get("authorLinks"))
+    old_link_text = " ".join(str(item.get("url") or "") for item in old_links)
     links_text = section_text(body, "开发者关注链接")
-    if links_text:
-        old_links = pub.normalize_author_links(meta.get("authorLinks"))
-        new_links = pub.parse_author_links(links_text, str(meta.get("author") or ""), old_links)
-        if new_links != old_links:
-            meta["authorLinks"] = new_links
-            changed.append("开发者关注链接")
+    if links_text != old_link_text:
+        if not links_text.strip() or is_clear(links_text):
+            new_links: list[dict[str, str]] = []
+        else:
+            new_links = pub.parse_author_links(links_text, str(meta.get("author") or old.get("author") or ""), old_links)
+        meta["authorLinks"] = new_links
+        changed.append("开发者关注链接")
 
     for heading, key in (
         ("支持的系统版本", "systems"),
         ("支持的机型", "devices"),
         ("支持的作用域版本", "scopeVersions"),
     ):
+        old_values = pub.existing_list(old, key)
         text = section_text(body, heading)
-        if not text:
-            continue
-        values: list[str] = [] if is_clear(text) else pub.parse_list(text)
-        if pub.existing_list(meta, key) != values:
+        if text != "、".join(old_values):
+            values: list[str] = [] if not text.strip() or is_clear(text) else pub.parse_list(text)
             meta[key] = values
             changed.append(heading)
 
+    old_upstream = str(old.get("upstreamUrl") or "")
     upstream_text = section_text(body, "原始开源链接")
-    if upstream_text:
-        if is_clear(upstream_text):
-            if meta.pop("upstreamUrl", None) is not None:
-                changed.append("原始开源链接")
+    if upstream_text != old_upstream:
+        if not upstream_text.strip() or is_clear(upstream_text):
+            meta.pop("upstreamUrl", None)
         else:
             urls = [url.rstrip(".,;!?，。；！？、") for url in pub.URL_RE.findall(upstream_text)]
             if not urls:
@@ -110,30 +134,30 @@ def apply_edit_fields(meta: dict[str, Any], body: str) -> list[str]:
             url = urls[0]
             if not urlparse(url).netloc:
                 raise pub.PublishError("「原始开源链接」不是有效的链接")
-            if meta.get("upstreamUrl") != url:
-                meta["upstreamUrl"] = url
-                changed.append("原始开源链接")
+            meta["upstreamUrl"] = url
+        changed.append("原始开源链接")
 
+    old_declaration = format_open_source(old.get("openSource"))
     declaration_text = section_text(body, "开源项目声明")
-    if declaration_text:
-        if is_clear(declaration_text):
-            if "openSource" in meta:
-                meta.pop("openSource", None)
-                changed.append("开源项目声明")
+    if declaration_text.strip() != old_declaration.strip():
+        if not declaration_text.strip() or is_clear(declaration_text):
+            meta.pop("openSource", None)
         else:
             entries = open_source.parse_open_source_text(declaration_text, strict=True)
             if not entries:
                 raise pub.PublishError("「开源项目声明」至少需要填写一条包含完整链接的声明")
-            if meta.get("openSource") != entries:
-                meta["openSource"] = entries
-                changed.append("开源项目声明")
+            meta["openSource"] = entries
+        changed.append("开源项目声明")
 
+    old_log = str(old.get("updateLog") or "")
     changelog_text = section_text(body, "更新日志")
-    if changelog_text:
-        normalized = pub.normalize_changelog(changelog_text)
-        if normalized and str(meta.get("updateLog") or "").strip() != normalized:
+    if changelog_text != old_log:
+        normalized = "" if not changelog_text.strip() or is_clear(changelog_text) else pub.normalize_changelog(changelog_text)
+        if normalized:
             meta["updateLog"] = normalized
-            changed.append("更新日志")
+        else:
+            meta.pop("updateLog", None)
+        changed.append("更新日志")
 
     return changed
 
@@ -184,6 +208,7 @@ def main() -> int:
         meta, dex = pub.load_package(old_zip)
         if meta.get("id") != module_id:
             raise pub.PublishError("模块包内的 id 与修改目标不一致")
+        old_meta = dict(meta)
         existing_code = current.get("versionCode")
         replaced = False
         urls = pub.extract_attachment_urls(body)
@@ -215,7 +240,7 @@ def main() -> int:
             replaced = True
             if os.environ.get("ISSUE_AUTHOR"):
                 meta["uploader"] = os.environ["ISSUE_AUTHOR"]
-        changed = apply_edit_fields(meta, body)
+        changed = apply_edit_fields(meta, body, old_meta)
         if not changed and not replaced:
             raise pub.PublishError("没有填写需要修改的模块信息，也没有上传新的模块包")
         pub.validate_meta(meta)
@@ -242,9 +267,11 @@ def main() -> int:
             if replaced and pub.get_file_sha(f"source/{module_id}/classes.dex"):
                 pub.put_file(f"source/{module_id}/classes.dex", dex, message)
 
-        normalized_log = pub.normalize_changelog(section_text(body, "更新日志"))
+        normalized_log = pub.normalize_changelog(str(meta.get("updateLog") or ""))
         entry = {k: v for k, v in clean_meta.items() if k not in ("size", "md5", "downloadUrl", "updateLog")}
-        entry["updateLog"] = normalized_log or str(meta.get("updateLog") or current.get("updateLog") or "")
+        entry["updateLog"] = normalized_log if "更新日志" in changed else (
+            normalized_log or str(meta.get("updateLog") or current.get("updateLog") or "")
+        )
         entry["size"] = len(canonical)
         entry["md5"] = hashlib.md5(canonical).hexdigest()
         entry["downloadUrl"] = f"{pub.DOWNLOAD_BASE}/{module_id}.zip"
