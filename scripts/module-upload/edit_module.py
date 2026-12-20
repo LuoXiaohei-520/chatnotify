@@ -24,6 +24,7 @@ import unlist_module as github
 
 OWNER_LOGIN = "LuoXiaohei-520"
 TITLE_RE = re.compile(r"^\[模块修改\]\s*(stable|beta):([A-Za-z0-9_-]{1,48})\s*$")
+KEY_RE = re.compile(r"^(stable|beta):([A-Za-z0-9_-]{1,48})$")
 REPOS = {
     "stable": "LuoXiaohei520/chatnotify-modules",
     "beta": "LuoXiaohei520/chatnotify-modules-beta",
@@ -45,7 +46,18 @@ def select_repo(channel: str) -> None:
 
 
 def section_text(body: str, heading: str) -> str:
-    return pub.clean_issue_text(pub.issue_section(body, heading))
+    text = body.replace("\r\n", "\n").replace("\r", "\n")
+    return pub.clean_issue_text(pub.issue_section(text, heading))
+
+
+def parse_edit_list(text: str) -> list[str]:
+    values: list[str] = []
+    for line in text.splitlines():
+        value = line.strip()
+        if not value or value.startswith("_No response_") or value in values:
+            continue
+        values.append(value)
+    return values
 
 
 def is_clear(text: str) -> bool:
@@ -71,6 +83,36 @@ def format_open_source(items: Any) -> str:
     return "\n".join(lines)
 
 
+def sync_editable_from_index(meta: dict[str, Any], current: dict[str, Any]) -> None:
+    for key in ("name", "summary", "description", "author", "updateLog"):
+        value = str(current.get(key) or "")
+        if value:
+            meta[key] = value
+        else:
+            meta.pop(key, None)
+    links = pub.normalize_author_links(current.get("authorLinks"))
+    if links:
+        meta["authorLinks"] = links
+    else:
+        meta.pop("authorLinks", None)
+    for key in ("systems", "devices", "scopeVersions"):
+        values = pub.existing_list(current, key)
+        if values:
+            meta[key] = values
+        else:
+            meta.pop(key, None)
+    upstream = str(current.get("upstreamUrl") or "")
+    if upstream:
+        meta["upstreamUrl"] = upstream
+    else:
+        meta.pop("upstreamUrl", None)
+    declaration = current.get("openSource")
+    if isinstance(declaration, list) and declaration:
+        meta["openSource"] = declaration
+    else:
+        meta.pop("openSource", None)
+
+
 def apply_edit_fields(meta: dict[str, Any], body: str, old: dict[str, Any]) -> list[str]:
     changed: list[str] = []
 
@@ -89,7 +131,6 @@ def apply_edit_fields(meta: dict[str, Any], body: str, old: dict[str, Any]) -> l
         if len(intro) > 2000:
             raise pub.PublishError("「模块介绍」最多填 2000 个字")
         meta["summary"] = intro
-        meta["description"] = intro
         changed.append("模块介绍")
 
     author = section_text(body, "开发者")
@@ -100,7 +141,7 @@ def apply_edit_fields(meta: dict[str, Any], body: str, old: dict[str, Any]) -> l
         changed.append("开发者")
 
     old_links = pub.normalize_author_links(old.get("authorLinks"))
-    old_link_text = " ".join(str(item.get("url") or "") for item in old_links)
+    old_link_text = "\n".join(str(item.get("url") or "") for item in old_links)
     links_text = section_text(body, "开发者关注链接")
     if links_text != old_link_text:
         if not links_text.strip() or is_clear(links_text):
@@ -117,8 +158,8 @@ def apply_edit_fields(meta: dict[str, Any], body: str, old: dict[str, Any]) -> l
     ):
         old_values = pub.existing_list(old, key)
         text = section_text(body, heading)
-        if text != "、".join(old_values):
-            values: list[str] = [] if not text.strip() or is_clear(text) else pub.parse_list(text)
+        if text != "\n".join(old_values):
+            values: list[str] = [] if not text.strip() or is_clear(text) else parse_edit_list(text)
             meta[key] = values
             changed.append(heading)
 
@@ -180,10 +221,15 @@ def main() -> int:
     try:
         issue = pub.load_issue_context()
         title = str(os.environ.get("ISSUE_TITLE") or issue.get("title") or "").strip()
+        body = str(issue.get("body") or os.environ.get("ISSUE_BODY", ""))
         match = TITLE_RE.fullmatch(title)
-        if not match:
+        key_match = KEY_RE.fullmatch(section_text(body, "模块通道与编号"))
+        if match and key_match and match.groups() != key_match.groups():
+            raise pub.PublishError("「模块通道与编号」与修改标题不一致，请勿修改该字段")
+        selected = match or key_match
+        if not selected:
             raise pub.PublishError("修改标题格式不正确，应为「[模块修改] 通道:模块编号」")
-        channel, module_id = match.group(1), match.group(2)
+        channel, module_id = selected.group(1), selected.group(2)
         author = str((issue.get("user") or {}).get("login") or "").strip()
         actor = os.environ.get("ACTOR", "").strip()
         if author != OWNER_LOGIN or (actor and actor != OWNER_LOGIN):
@@ -192,7 +238,6 @@ def main() -> int:
             )
         if not pub.GITEE_TOKEN:
             raise pub.PublishError("服务端未配置 GITEE_TOKEN，无法修改模块")
-        body = str(issue.get("body") or os.environ.get("ISSUE_BODY", ""))
         select_repo(channel)
         index, _ = atomic.read_live_index(pub)
         current = next(
@@ -208,7 +253,7 @@ def main() -> int:
         meta, dex = pub.load_package(old_zip)
         if meta.get("id") != module_id:
             raise pub.PublishError("模块包内的 id 与修改目标不一致")
-        old_meta = dict(meta)
+        old_meta = dict(current)
         existing_code = current.get("versionCode")
         replaced = False
         urls = pub.extract_attachment_urls(body)
@@ -240,6 +285,8 @@ def main() -> int:
             replaced = True
             if os.environ.get("ISSUE_AUTHOR"):
                 meta["uploader"] = os.environ["ISSUE_AUTHOR"]
+        else:
+            sync_editable_from_index(meta, current)
         changed = apply_edit_fields(meta, body, old_meta)
         if not changed and not replaced:
             raise pub.PublishError("没有填写需要修改的模块信息，也没有上传新的模块包")
