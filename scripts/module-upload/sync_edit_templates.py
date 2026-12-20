@@ -64,7 +64,7 @@ def field(
         lines.append(f"      description: {yaml_str(description)}")
     if placeholder:
         lines.append(f"      placeholder: {yaml_str(placeholder)}")
-    if value is not None:
+    if value:
         lines.append(f"      value: {yaml_str(value)}")
     lines.extend(["    validations:", f"      required: {'true' if required else 'false'}"])
     return lines
