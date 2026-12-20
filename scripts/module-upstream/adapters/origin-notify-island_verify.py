@@ -31,3 +31,7 @@ import publish_module as pub  # noqa: E402
 _meta, _dex = pub.load_package(Path(os.environ["OUTPUT_ZIP"]).read_bytes())
 if b"aborting SystemUI bridge" in _dex:
     raise RuntimeError("原生弹窗最终防线失败仍会中止 SystemUI 桥接")
+if str(_meta.get("version") or "") not in str(_meta.get("description") or ""):
+    raise RuntimeError("模块简介未同步到当前上游版本")
+if not str(_meta.get("updateLog") or "").strip():
+    raise RuntimeError("缺少更新日志")

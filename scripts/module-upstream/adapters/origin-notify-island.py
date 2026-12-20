@@ -119,8 +119,12 @@ def main() -> int:
         meta = common.base_meta()
         meta = common.write_meta(meta, version, f"1. 同步上游 OriginOS-Notify-Island {version}。")
         desc = str(meta.get("description") or "")
+        desc = re.sub(r"(OriginOS-Notify-Island\s+)[0-9]+(?:\.[0-9]+)+", r"\g<1>" + version, desc)
         if "点击消息岛直接打开小窗" not in desc:
-            meta["description"] = desc + " 新增点击消息岛直接打开小窗开关。"
+            desc = desc + " 新增点击消息岛直接打开小窗开关。"
+        if version not in desc:
+            desc = f"基于 joelau0503/OriginOS-Notify-Island {version} 适配。" + desc
+        meta["description"] = desc
         settings = meta.get("settings") if isinstance(meta.get("settings"), list) else []
         if not any(isinstance(item, dict) and item.get("key") == "notify_click_small_window" for item in settings):
             entry = {
