@@ -130,7 +130,7 @@ def upstream_update_log(default: str) -> str:
     lines: list[str] = []
     for raw in body.splitlines():
         line = raw.strip()
-        if not line or line.startswith("<!--"):
+        if not line or line.startswith("<!--") or line.startswith(">"):
             continue
         line = re.sub(r"^#+\s*", "", line)
         line = re.sub(r"^(?:[-*•]+|\d+[.、)])\s*", "", line).strip()
@@ -153,6 +153,15 @@ def write_meta(meta: dict[str, Any], version: str, update_log: str) -> dict[str,
 def copy_plugin_api(target: Path) -> None:
     # 复用发布脚本里维护的宿主接口源码，避免适配器树里重复维护一份定义。
     for name, code in pub.PLUGIN_API_SOURCES.items():
+        if name == "PluginContext.java" and "boolean deoptimize(java.lang.reflect.Executable" not in code:
+            marker = "    Map<String, Object> settings();"
+            if marker not in code:
+                raise RuntimeError("PluginContext 模板结构已变化，无法注入 deoptimize 接口")
+            code = code.replace(
+                marker,
+                "    boolean deoptimize(java.lang.reflect.Executable method);\n" + marker,
+                1,
+            )
         path = target / "com/liquidglass/chatnotify/plugin" / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(code, encoding="utf-8")

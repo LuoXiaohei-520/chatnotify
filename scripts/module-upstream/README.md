@@ -24,3 +24,11 @@
 - `origin-notify-island.py`、`iqoo-fan-rpm.py` 直接从上游源码转换编译。
 - `fucsuperx.py`、`originmodifier.py`、`origin-atomiclyric.py` 使用适配源码快照 `adapters-src/<id>.zip`（存放在测试版仓库）；快照版本与上游不一致时明确报错并通过 Issue 通知上传开发者。
 - 校验脚本 `adapters/<模块id>_verify.py` 接收同一环境变量，检查入口类、关键类/字符串、设置项与模块包结构，退出码 0 才允许发布。
+
+## 适配硬规则（永久生效）
+
+处理任何上游同步、`[上游更新待适配]` Issue、适配器或适配源码快照前必须先核对：
+
+1. **上游调用的宿主能力不能是空实现/固定返回 `false` 的桩**。例如 FucSuperX 4.3.2 第 3 点要求对 `VivoDynamicBlurBg` 调用方做点对点 deoptimize，适配桥接的 `XposedModule.deoptimize(Member)` 必须真实转发到 `PluginContext.deoptimize(Executable)`，再由宿主 `HookEntry` 调用 libxposed `XposedInterface.deoptimize(Executable)`；旧宿主缺失方法时捕获 `Throwable` 降级。宿主 `PluginContext` 新增接口时，必须同步更新 `scripts/module-upload/publish_module.py` 的 `PLUGIN_API_SOURCES` 和适配源码快照的 `api/`；`_common.copy_plugin_api` 负责补齐并校验 `PluginContext.deoptimize`，模板结构变化时必须报错，并在 `adapters/<id>_verify.py` 检查非桩实现标记。
+2. **上游新增的可选/最终防线 Hook 失败绝不能中止主桥接**。例如 OriginOS-Notify-Island 2.0.10 的 `NativeHeadsUpGuard` 安装失败会 `throw new IllegalStateException`，导致 `SourceBridge.install` 失败、整个通知上岛完全失效；`origin-notify-island.py` 必须把它改为记录错误后继续，`origin-notify-island_verify.py` 必须确认降级标记存在且致命文案不存在。上游源码结构变化导致补丁匹配不到时，适配器必须直接报错交给 Issue 人工确认，禁止静默跳过。
+3. **同步前检查清单**：逐项检查新增 API/能力映射、空实现桩、`throw new IllegalStateException` / fail-closed 分支、主入口 attach 时机、`SharedPreferences` no-op 对新增键的影响；验证脚本覆盖这些不变量后才发布测试版。不要假设上游离线测试通过就一定能在真实 SystemUI 环境中安装成功。
