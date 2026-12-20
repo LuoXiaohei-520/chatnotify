@@ -16,3 +16,5 @@
 **修复默认验收**：每次提交修复后，如果用户没有反驳、也没有反馈仍有问题，就默认该修复已确认有效；必须立即把它写入机器人规则与 `FIX_LESSONS.md`，无需等待用户再次明确确认。若用户后续反驳仍有问题，则继续修复并更新对应记录。
 
 7. 所有修改模块仓库 `modules.json` 的流程必须用 Gitee contents API 读取最新索引与 sha，只局部合并或移除本模块条目，写入冲突时重读重试；禁止用任务启动时的旧索引整份回写（raw 地址存在 60 秒 CDN 缓存）。不同模块并发发布时整份覆盖会导致正式版元数据回退、zip 与索引 size/md5 不一致而下载失败。自动上传、转正、下架统一调用 `atomic_index.py` 的 `read_live_index` / `mutate_live_index` / `replace_module_entry` / `remove_module_entry`，发布后回读索引与模块包校验 version/size/md5。
+
+8. 「原始开源链接」只用于自动更新绑定，写入 `upstreamUrl`，`bind_upstream.py` 只能读取该字段；「开源项目声明」写入 `openSource` 仅供详情页展示。上传流程由 `open_source.py` 与 `auto_publish_module.py` 解析，表单必须保留独立的「开源项目声明」填写项；未填写时自动从源码/APK 的 `module.json` 读取 `openSource`，有则写入、无则不写，禁止用「原始开源链接」覆盖或替代，也不得沿用旧版本声明。

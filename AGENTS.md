@@ -59,3 +59,10 @@
 - 所有修改正式版/测试版 `modules.json` 的流程（自动上传、转正移出测试版、下架）必须通过 Gitee contents API 读取最新索引与文件 sha，只局部替换或移除本模块条目，写入使用当前 sha；遇到 400/409/412/422 写入冲突必须重新读取最新索引后重试。
 - 禁止在任务开始时读取整份 `modules.json`（尤其是带 60 秒缓存的 raw 地址）并在上传模块文件后整份回写，否则并发发布不同模块时会互相覆盖元数据，表现为正式版仍显示旧版本，zip 与索引摘要不一致导致「模块仓库数据异常」。
 - 已发生事故：FucSuperX 4.3.2（40303）转正后与通知上岛 2.0.10 并发发布，通知上岛任务用旧索引覆盖了 FucSuperX 元数据，正式版显示 4.3.1 且无法下载；修复入口为 `atomic_index.py` 的 `read_live_index` / `mutate_live_index` / `replace_module_entry` / `remove_module_entry`。发布后必须回读线上索引与模块 zip 核对 version/size/md5；详细记录见 `FIX_LESSONS.md` 第 8 条。
+
+## 9. 「原始开源链接」与「开源项目声明」必须分离
+
+- 上传表单的「原始开源链接」只表示获取自动更新的上游仓库，写入 `upstreamUrl`；`bind_upstream.py` 只能读取 `upstreamUrl`，禁止再用 `openSource` 推断上游绑定。
+- 「开源项目声明」写入 `openSource`，用于详情页展示模块用到的开源项目；手动上传表单必须提供独立填写项，格式为每行 `名称 | 链接 | 备注`（备注可选）。
+- 上传流程由 `scripts/module-upload/open_source.py` 解析声明并屏蔽旧字段覆盖；未填写声明时自动从源码 zip 或 APK 的 `module.json` 读取 `openSource`，读到就写入，没有就不写，不得沿用旧版本声明，也不得用「原始开源链接」补位。
+
