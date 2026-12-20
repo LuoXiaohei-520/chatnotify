@@ -277,6 +277,17 @@ def publish_beta(binding: dict[str, Any], release: dict[str, Any], built: dict[s
     return pub.publish(built["meta"], built["dex"], changelog)
 
 
+
+
+ADAPTER_RULES = """
+### 适配硬规则（永久生效，改代码前必须逐条核对）
+
+1. **能力不能空实现**：适配桥接映射上游 API 到宿主 `PluginContext` 时，禁止保留返回 `false`/空实现的桩。上游调用的每项能力都必须真实转发，例如 FucSuperX 的 `deoptimize(Member)` 必须经 `PluginContext.deoptimize(Executable)` 调到宿主 libxposed `XposedInterface.deoptimize(Executable)`；旧宿主用 `catch (Throwable)` 降级并记日志。宿主新增接口时同步更新 `scripts/module-upload/publish_module.py` 的 `PLUGIN_API_SOURCES` 与适配源码快照的 `api/`，自检必须确认非空实现。
+2. **可选最终防线不能致命**：上游新增的 `NativeHeadsUpGuard` 等可选/兜底 Hook 安装失败时，只能降级记日志，禁止抛异常中止主桥接（否则像通知上岛 2.0.10 那样 `SourceBridge.install` 失败，整个模块完全失效）。适配器必须把致命分支改为非致命；校验脚本必须确认降级标记存在且致命文案不存在；上游结构变化匹配不到时必须报错交由人工确认，不能静默放过。
+3. **同步前检查清单**：逐项检查新增 API 映射、空实现桩、`throw new IllegalStateException` / fail-closed 路径、主入口 attach 时机、`SharedPreferences` no-op 对新键的影响；验证脚本覆盖这些不变量后再发布测试版。
+"""
+
+
 def issue_body(binding: dict[str, Any], current: dict[str, Any], release: dict[str, Any], reason: str) -> str:
     mention = uploader_mention(binding, current)
     target = "测试版" if current.get("_channel") == "beta" else "正式版"
@@ -289,6 +300,7 @@ def issue_body(binding: dict[str, Any], current: dict[str, Any], release: dict[s
         f"### 未自动发布的原因\n\n{reason}\n\n"
         "### 发布门禁\n\n"
         "适配成功并通过版本号、包结构与 Hook/设置自检后，才会先发布到测试版仓库；不会直接覆盖正式版。"
+        + ADAPTER_RULES
     )
 
 
@@ -302,6 +314,7 @@ def branch_issue_body(binding: dict[str, Any], current: dict[str, Any], head: di
         f"- 当前测试版版本：{current.get('version', '未发布')}（{current.get('versionCode', 0)}）\n\n"
         f"### 处理结果\n\n{reason}\n\n"
         "已记录本次提交；上游发布新版本或适配成功后仍会先发布到测试版。"
+        + ADAPTER_RULES
     )
 
 
