@@ -1,0 +1,26 @@
+# 扩展模块适配规则（所有适配机器人与维护者永久遵守）
+
+本仓库的 `scripts/module-upstream` 会把开源上游同步为豆包「对话通知」扩展模块。处理任何 `[上游更新待适配]` Issue、修改适配器、重打适配源码快照或修改宿主插件接口前，必须逐条执行以下规则；这些规则来自已经发生过的事故，后续同步不得再犯。
+
+## 1. 上游调用的宿主能力不能空实现
+
+- 适配桥接把上游 `XposedModule` / libxposed API 映射到宿主 `PluginContext` 时，禁止保留返回 `false`、空方法体或“宿主没有该能力”的占位实现。
+- 上游每一项真实调用都必须转发到宿主实际能力，例如 FucSuperX 4.3.2 第 3 点：`XposedModule.deoptimize(Member)` → `PluginContext.deoptimize(Executable)` → 宿主 `HookEntry` 调用 libxposed `XposedInterface.deoptimize(Executable)`。旧宿主没有该方法时在适配桥接内 `catch (Throwable)` 降级并记日志。
+- 宿主新增 `PluginContext` 方法时，必须同步更新 `scripts/module-upload/publish_module.py` 的 `PLUGIN_API_SOURCES` 和适配源码快照的 `api/`；`_common.copy_plugin_api` 负责补齐并校验 `PluginContext.deoptimize`，模板结构变化时必须报错，并在 `adapters/<id>_verify.py` 中检查非桩实现标记（如 `BG_CALLER_DEOPT`、`deoptimize unavailable`）。
+- 修改宿主接口后必须完整构建宿主 APK（R8 不能删掉接口方法），并确认插件编译与宿主反射/调用签名一致。
+
+## 2. 可选最终防线 / 兜底 Hook 失败绝不能中止主桥接
+
+- 上游新增的“最终防线”、额外过滤或可选增强 Hook 安装失败时，只能记录日志并降级，禁止抛出异常终止主流程。
+- 已发生事故：OriginOS-Notify-Island 2.0.10 的 `NativeHeadsUpGuard.install` 失败会 `throw new IllegalStateException` 并中止 `SourceBridge.install`，导致整个通知上岛完全失效。
+- `origin-notify-island.py` 必须把该致命分支改为记录错误后继续；`origin-notify-island_verify.py` 必须检查 DEX 中存在 `continuing without final guard` 且不存在 `aborting SystemUI bridge`。
+- 若上游代码结构变化导致补丁匹配失败，适配器必须抛错并让同步流程创建/更新 Issue 通知人工核对，禁止静默放过或盲目发布。
+
+## 3. 每次同步的强制检查清单
+
+- 新增 API/能力是否有真实映射，是否存在空实现桩或固定返回 `false`。
+- 新增代码是否有 `throw new IllegalStateException`、fail-closed 异常或会阻断主入口的分支。
+- 主入口 attach/初始化时机是否与宿主生命周期匹配，配置读取是否覆盖新增键（注意 helper 的 `SharedPreferences` no-op 编辑器/只读键）。
+- 适配器与校验脚本是否覆盖上述不变量；先构建、运行 verify、再发布测试版，不能只凭上游离线源码测试通过就认为真机可用。
+
+修改完成后同步更新 `scripts/module-upstream/README.md` 与校验脚本，确保下一轮自动同步仍保留这些修复。
