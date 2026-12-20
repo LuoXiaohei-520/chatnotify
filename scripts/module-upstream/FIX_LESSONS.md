@@ -61,3 +61,10 @@
 - 根因：`publish()` 在任务开始时用 raw 地址读取整份 `modules.json`（Gitee raw CDN 有 60 秒缓存），上传模块文件后再把启动时的旧索引整份回写。FucSuperX 4.3.2 与通知上岛 2.0.10 的发布任务并发执行，通知上岛任务最后写入时用旧索引覆盖了 FucSuperX 4.3.2 元数据，只留下 4.3.2 的 zip，造成版本回退与下载摘要不匹配。转正、下架、移出测试版也存在同样的读改写竞态。
 - 修复：新增 `atomic_index.py` 提供 `read_live_index` / `mutate_live_index` / `replace_module_entry` / `remove_module_entry`，一律通过 Gitee contents API 读取最新索引与 sha，只局部替换或移除本模块条目；写入携带当前 sha，遇到 400/409/412/422 冲突时重新读取最新索引并重试（最多 5 次），禁止整份回写启动时的旧索引。自动上传、转正移出测试版、下架全部改用该原子合并入口；发布前版本检查也改用 API 实时索引。
 - 回归门禁：所有写 `modules.json` 的路径只能调用原子合并函数；并发发布测试必须验证一个模块写入时遇到 sha 冲突会重读并保留另一个模块的最新条目。正式版发布后回读线上 `modules.json` 与模块 zip，确认目标模块 version/versionCode/size/md5 与模块包一致，且其他模块版本没有因并发写回退。
+
+## 9. 「原始开源链接」与「开源项目声明」混用
+
+- 现象：上传表单只有「原始开源链接」，发布脚本却把它写入 `openSource`，导致模块详情页的「开源项目声明」显示的是用于自动更新的上游仓库；源码 zip 自带的 `openSource` 声明也未被识别。
+- 根因：`publish_module.apply_form_metadata` 把「原始开源链接」直接覆盖到 `meta["openSource"]`，`bind_upstream.py` 也从 `openSource` 推断上游；`build_source_package` 只读取 AndroidManifest，没有读取源码包里的 `module.json`。
+- 修复：新增 `scripts/module-upload/open_source.py` 与 `upstreamUrl` 保存「原始开源链接」，`auto_publish_module.py` 在上传流程屏蔽旧字段覆盖，`bind_upstream.py` 只读取 `upstreamUrl`；`openSource` 专用于「开源项目声明」并在详情页展示；Issue 模板新增独立「开源项目声明」字段；未填写时自动从源码 zip 或 APK 的 `module.json` 读取并规范化为 `{name,url,note}`，没有就省略，不沿用旧声明。
+- 回归门禁：上传解析测试必须覆盖表单声明覆盖、留空自动读取、源码/APK 无声明时不写三点；只填「原始开源链接」不得改变 `openSource`，只填「开源项目声明」不得触发上游绑定。
