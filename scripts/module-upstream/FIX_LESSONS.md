@@ -59,5 +59,5 @@
 
 - 现象：FucSuperX 4.3.2（40303）转正后通知邮件显示成功，但正式版列表仍显示 4.3.1（246.1 KB），点下载提示「模块仓库数据异常，请稍后重试」；线上 `modules.json` 记录 4.3.1 的 size/md5，而 `modules/fucsuperx.zip` 实际已经是 4.3.2，摘要校验不一致。
 - 根因：`publish()` 在任务开始时用 raw 地址读取整份 `modules.json`（Gitee raw CDN 有 60 秒缓存），上传模块文件后再把启动时的旧索引整份回写。FucSuperX 4.3.2 与通知上岛 2.0.10 的发布任务并发执行，通知上岛任务最后写入时用旧索引覆盖了 FucSuperX 4.3.2 元数据，只留下 4.3.2 的 zip，造成版本回退与下载摘要不匹配。转正、下架、移出测试版也存在同样的读改写竞态。
-- 修复：`publish_module.py` 新增 `read_live_index` / `mutate_live_index` / `replace_module_entry` / `remove_module_entry`，一律通过 Gitee contents API 读取最新索引与 sha，只局部替换或移除本模块条目；写入携带当前 sha，遇到 400/409/412/422 冲突时重新读取最新索引并重试（最多 5 次），禁止整份回写启动时的旧索引。自动上传、转正移出测试版、下架全部改用该原子合并入口；发布前版本检查也改用 API 实时索引。
+- 修复：新增 `atomic_index.py` 提供 `read_live_index` / `mutate_live_index` / `replace_module_entry` / `remove_module_entry`，一律通过 Gitee contents API 读取最新索引与 sha，只局部替换或移除本模块条目；写入携带当前 sha，遇到 400/409/412/422 冲突时重新读取最新索引并重试（最多 5 次），禁止整份回写启动时的旧索引。自动上传、转正移出测试版、下架全部改用该原子合并入口；发布前版本检查也改用 API 实时索引。
 - 回归门禁：所有写 `modules.json` 的路径只能调用原子合并函数；并发发布测试必须验证一个模块写入时遇到 sha 冲突会重读并保留另一个模块的最新条目。正式版发布后回读线上 `modules.json` 与模块 zip，确认目标模块 version/versionCode/size/md5 与模块包一致，且其他模块版本没有因并发写回退。
