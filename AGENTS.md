@@ -62,7 +62,7 @@
 
 ## 9. 「原始开源链接」与「开源项目声明」必须分离
 
-- 上传表单的「原始开源链接」只表示获取自动更新的上游仓库，写入 `upstreamUrl`；`bind_upstream.py` 只能读取 `upstreamUrl`，禁止再用 `openSource` 推断上游绑定。
+- 上传表单的「原始开源链接」写入 `upstreamUrl`，用于绑定自动更新并在模块详情页的「原始开源链接」分组展示；`bind_upstream.py` 只能读取 `upstreamUrl`，禁止再用 `openSource` 推断上游绑定。
 - 「开源项目声明」写入 `openSource`，用于详情页展示模块用到的开源项目；手动上传表单必须提供独立填写项，格式为每行 `名称 | 链接 | 备注`（备注可选）。
 - 上传流程由 `scripts/module-upload/open_source.py` 解析声明并屏蔽旧字段覆盖；未填写声明时自动从源码 zip 或 APK 的 `module.json` 读取 `openSource`，读到就写入，没有就不写，不得沿用旧版本声明，也不得用「原始开源链接」补位。
 
