@@ -54,3 +54,10 @@
 - 根因：20014 只修了 `body` 提取，没有同步旧版稳定包（2.0.7 / 1.1.14）在 `NativeIsland.card` 里做过的布局修复。2.0.10 上游直接用 `musicCardHeight()` 作为整张卡片高度，音乐卡非播放态偏矮时，标题、按钮、手柄和 32dp 顶部留白会把中间正文区域挤成一条不可见的缝，`TextView` 被裁掉；旧版稳定包曾用 `cardHeight(body)` 按正文行数拉高卡片、在 `onMeasure` 中空间不足时先隐藏手柄再压缩顶部留白，重新同步 2.0.10 时这段适配补丁丢失。同时旧版稳定的 `SourceBridge.post` 按 `time` 取最新一条 `EXTRA_MESSAGES`，并把 QQ 表情/图片常见的 `"-"` 回退到 `EXTRA_TEXT`，2.0.10 上游也没有保留。
 - 修复：`origin-notify-island.py` 增加 `patch_card_layout`，恢复旧版 `cardHeight(body)`（按正文行数计算，最多 7 行 / 250dp 上限）、`onMeasure` 自适应隐藏手柄与顶部留白、滚动条关闭；`patch_body_extraction` 改为按 `time` 取最新消息，正文为空或 `"-"` 时回退到 `EXTRA_TEXT`；NativeIsland 记录 `Card height adaptive enabled`，SourceBridge 记录 `Notification newest message selected; Notification body fallback used`。
 - 回归门禁：`origin-notify-island.py` 必须同时保留 `patch_body_extraction`、`patch_attach_context`、`patch_host_attach`、`patch_card_layout`，任一补丁匹配失败直接报错；`origin-notify-island_verify.py` 必须检查 DEX 含 `Card height adaptive enabled`、`Notification newest message selected`、`Notification body fallback used` 与 `Landroid/text/StaticLayout$Builder;`；修复包递增 `versionCode` 并回读线上 `modules.json` 与包内 DEX 校验。
+
+## 8. 多模块并发发布时不能整份回写旧 modules.json
+
+- 现象：FucSuperX 4.3.2（40303）转正后通知邮件显示成功，但正式版列表仍显示 4.3.1（246.1 KB），点下载提示「模块仓库数据异常，请稍后重试」；线上 `modules.json` 记录 4.3.1 的 size/md5，而 `modules/fucsuperx.zip` 实际已经是 4.3.2，摘要校验不一致。
+- 根因：`publish()` 在任务开始时用 raw 地址读取整份 `modules.json`（Gitee raw CDN 有 60 秒缓存），上传模块文件后再把启动时的旧索引整份回写。FucSuperX 4.3.2 与通知上岛 2.0.10 的发布任务并发执行，通知上岛任务最后写入时用旧索引覆盖了 FucSuperX 4.3.2 元数据，只留下 4.3.2 的 zip，造成版本回退与下载摘要不匹配。转正、下架、移出测试版也存在同样的读改写竞态。
+- 修复：`publish_module.py` 新增 `read_live_index` / `mutate_live_index` / `replace_module_entry` / `remove_module_entry`，一律通过 Gitee contents API 读取最新索引与 sha，只局部替换或移除本模块条目；写入携带当前 sha，遇到 400/409/412/422 冲突时重新读取最新索引并重试（最多 5 次），禁止整份回写启动时的旧索引。自动上传、转正移出测试版、下架全部改用该原子合并入口；发布前版本检查也改用 API 实时索引。
+- 回归门禁：所有写 `modules.json` 的路径只能调用原子合并函数；并发发布测试必须验证一个模块写入时遇到 sha 冲突会重读并保留另一个模块的最新条目。正式版发布后回读线上 `modules.json` 与模块 zip，确认目标模块 version/versionCode/size/md5 与模块包一致，且其他模块版本没有因并发写回退。
