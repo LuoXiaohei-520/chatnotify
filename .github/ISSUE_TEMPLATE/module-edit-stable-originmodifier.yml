@@ -1,0 +1,105 @@
+name: "修改模块信息（正式版 · OriginModifier）"
+description: "修改 OriginModifier 的模块信息或替换模块包（仅管理员）"
+title: "[模块修改] stable:originmodifier"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        已自动填入当前保存的模块信息，直接修改需要变更的字段后提交即可。
+        未改动的字段保持原样；清空可选字段会移除对应信息（模块名称不能为空）。
+        「模块包」不替换请留空；替换时请上传新的 APK 或模块 zip，并保留生成的 github.com 链接。
+  - type: input
+    id: module_key
+    attributes:
+      label: "模块通道与编号"
+      description: "请勿修改；格式为 stable:模块编号（正式版）或 beta:模块编号（测试版）"
+      value: "stable:originmodifier"
+    validations:
+      required: true
+  - type: input
+    id: module_name
+    attributes:
+      label: "模块名称"
+      description: "模块在列表和详情页显示的名称"
+      value: "OriginModifier"
+    validations:
+      required: true
+  - type: textarea
+    id: module_intro
+    attributes:
+      label: "模块介绍"
+      description: "会同步更新到模块列表和详情页简介"
+      value: "桌面、Dock 与文件夹圆角、状态栏图标和缩放、默认助理、全局字体与应用显示缩放。"
+    validations:
+      required: false
+  - type: input
+    id: developer
+    attributes:
+      label: "开发者"
+      value: "AritxOnly"
+    validations:
+      required: false
+  - type: textarea
+    id: author_link
+    attributes:
+      label: "开发者关注链接"
+      description: "每行一个链接；清空可移除"
+      value: "https://github.com/AritxOnly"
+    validations:
+      required: false
+  - type: textarea
+    id: systems
+    attributes:
+      label: "支持的系统版本"
+      description: "每行一条；清空可移除"
+      value: "OriginOS 7"
+    validations:
+      required: false
+  - type: textarea
+    id: devices
+    attributes:
+      label: "支持的机型"
+      description: "每行一条；清空可移除"
+      value: "vivo / iQOO OriginOS 7 机型（vivo X200 Pro mini PD2419 为源码基线）"
+    validations:
+      required: false
+  - type: textarea
+    id: scope_versions
+    attributes:
+      label: "支持的作用域版本"
+      description: "每行一条；清空可移除"
+      value: "系统桌面 17.0.0.423（源码基线）\n系统界面等其余作用域：OriginOS 7（未限定小版本）"
+    validations:
+      required: false
+  - type: input
+    id: open_source
+    attributes:
+      label: "原始开源链接"
+      description: "模块自身对应的原始开源仓库，用于展示并绑定自动更新；清空可移除"
+      value: "https://github.com/AritxOnly/OriginModifier"
+    validations:
+      required: false
+  - type: textarea
+    id: open_source_declaration
+    attributes:
+      label: "开源项目声明"
+      description: "模块内用到的其他开源项目，每行一条「名称 | 链接 | 备注」；清空可移除"
+      value: ""
+    validations:
+      required: false
+  - type: textarea
+    id: changelog
+    attributes:
+      label: "更新日志"
+      description: "每行一条，提交后自动编号；清空可移除"
+      value: "1. 修复「LSPosed 模块页」桌面抽屉标签开关开启后无法显示，隔离桌面圆角安装异常并增强桌面抽屉 Hook 与刷新兼容性。"
+    validations:
+      required: false
+  - type: textarea
+    id: package
+    attributes:
+      label: "模块包"
+      description: "如需替换模块包，请上传新的 APK 或模块 zip，并保留生成的 github.com 链接；不替换请留空"
+      placeholder: "将 APK 或模块 zip 拖到这里，或点击下方选择文件"
+    validations:
+      required: false
