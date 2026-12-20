@@ -44,3 +44,10 @@
 - 适配源码快照的 `module.json` 声明 `hotToggle: true` 时，发布包必须保留 `hotToggle` 和 `hotOff`。禁止只使用正式版索引里的旧元数据作为基础而丢掉这两个字段；`_common.preserve_hot_toggle` 负责带入，`fucsuperx.py`、`originmodifier.py` 必须在快照未声明 `hotToggle=true` 时报错。
 - 宿主只有在模块包 `module.json` 明确声明 `hotToggle: true` 时，关闭/开启/删除模块才会走广播热切换而不调用 `killScopes`。字段丢失会表现为“开关或删除模块就自动重启系统界面”。已发生事故：FucSuperX 4.3.2（40302）适配包丢失 `hotToggle`，在正式版和测试版开关/删除都会重启系统界面。
 - 支持热切换模块的 verify 必须检查最终 `module.json` 的 `hotToggle` 为 `true`，并检查 DEX 包含 `MODULE_EVENT`、`host_enabled` 和热切换接收器标记（如 FucSuperX 的 `conf receiver ready`）。后续同步必须保持该检查。
+
+
+## 7. 通知正文不能空覆盖，宿主设置变更必须通过 `MODULE_EVENT` 实时同步
+
+- 通知上岛读取通知文本时，禁止用可能为空的 `EXTRA_BIG_TEXT` 覆盖 `EXTRA_TEXT`，禁止用 `EXTRA_MESSAGES` 中空的 `text` 覆盖已有正文；标题和正文都必须取非空值并逐项回退，否则会出现“通知中心有内容，但展开原子岛卡片正文空白”。已发生事故：OriginOS-Notify-Island 2.0.10（20013）`SourceBridge.post` 的 `EXTRA_MESSAGES` 空项覆盖 `body`，20014 用 `patch_body_extraction` 修复。
+- 宿主设置变更不是靠 `SharedPreferences` 回调，而是 `PluginStore.setSetting` 发送 `io.github.luoxiaohei_520.chatnotify.MODULE_EVENT` 广播（`id` + `settings` JSON 权威快照）；且宿主读取设置默认有 3 秒缓存。适配模板 `Prefs` 必须是可监听、可接收该广播的 SharedPreferences：收到本模块 `id` 的 `settings` 后更新快照并通知 listener，`enabled` 同时受 `host_enabled` 约束；`SourceBridge.attach`、`IslandHost.attach` 必须在取得 Context 后调用 `Prefs.attach(context)`。否则会出现“原子岛常驻开关打开后无效/要等重启”。已发生事故：OriginOS-Notify-Island 20013 的 `Prefs` 监听/edit 全是 no-op，常驻设置变化不触发 `IslandHost.settingsChanged()`。
+- `origin-notify-island.py` 必须保留 `patch_body_extraction`、`patch_attach_context`、`patch_host_attach` 补丁，匹配不到必须报错；`origin-notify-island_verify.py` 必须检查 DEX 含 `Notification body fallback used`、`io.github.luoxiaohei_520.chatnotify.MODULE_EVENT`、`host_enabled` 和设置项 `notify_resident`；同步更新 `notify-island-helpers.zip` 后再发布测试版。

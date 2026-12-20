@@ -287,6 +287,8 @@ ADAPTER_RULES = """
 3. **同步前检查清单**：逐项检查新增 API 映射、空实现桩、`throw new IllegalStateException` / fail-closed 路径、主入口 attach 时机、`SharedPreferences` no-op 对新键的影响；验证脚本覆盖这些不变量后再发布测试版。
 4. **更新必须重载旧 DEX**：只替换共享 DEX 不会让已运行的作用域进程加载新代码（宿主按 `id@token` 去重）；宿主更新已启用模块后必须终止对应作用域进程（`PluginStore.install` → `killScopes`）。修复包即使上游版本号不变也必须递增 `versionCode`；校验脚本确认最终 DEX 含修复特征且 versionCode 大于线上版本，发布后回读 `modules.json` 校验。用户反馈“更新后全失效”时先查旧 DEX/作用域注入，不要只重复改补丁。
 5. **热切换元数据不能丢失**：适配源码快照的 `module.json` 声明 `hotToggle: true` 时，必须用 `_common.preserve_hot_toggle` 把 `hotToggle`/`hotOff` 带入发布包；禁止只沿用正式版索引旧元数据导致字段丢失，否则宿主关闭/开启/删除模块会调用 `killScopes` 自动重启系统界面。FucSuperX、OriginModifier 适配器必须在快照缺少 `hotToggle=true` 时报错；verify 必须确认 `hotToggle=true` 且 DEX 含 `MODULE_EVENT`、`host_enabled` 热切换接收器标记（FucSuperX 还要含 `conf receiver ready`）。
+6. **跨进程 Context 必须回退原 Context**：SystemUI 的 `getApplicationContext()` 可能为 null，禁止把空结果保存为桥接 Context 或在未挂接时抑制原生悬浮通知；`origin-notify-island.py` 保留 `attached using raw context`，verify 检查该标记存在且 `listener.getApplicationContext` 不存在。
+7. **通知正文不能空覆盖、设置必须实时同步**：通知上岛必须跳过空 `EXTRA_BIG_TEXT` / 空 `EXTRA_MESSAGES` 项并回退 `EXTRA_TEXT`，否则展开卡片正文空白；`Prefs` 必须监听 `io.github.luoxiaohei_520.chatnotify.MODULE_EVENT` 的 `settings` JSON 并按 `id` 更新快照、通知 listener，`enabled` 同时受 `host_enabled` 约束，`SourceBridge`/`IslandHost` attach 后调用 `Prefs.attach(context)`，否则原生岛常驻等设置不生效。`origin-notify-island.py` 必须保留 `patch_body_extraction`、`patch_attach_context`、`patch_host_attach`；verify 必须检查 `Notification body fallback used`、`io.github.luoxiaohei_520.chatnotify.MODULE_EVENT`、`host_enabled` 与 `notify_resident`，并同步发布 `notify-island-helpers.zip`。
 """
 
 

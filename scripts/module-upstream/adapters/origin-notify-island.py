@@ -84,16 +84,74 @@ ATTACH_NEW = (
     '        Context app=c.getApplicationContext();\n'
     '        if(app==null)module.info("SystemUI bridge attached using raw context");\n'
     '        context=app!=null?app:c;\n'
+    '        if(prefs instanceof Prefs)((Prefs)prefs).attach(context);\n'
 )
 HOOK_OLD = 'if(context==null)attach(listener.getApplicationContext());'
 HOOK_NEW = 'if(context==null)attach(listener);'
 GUARD_OLD = '        return s!=null&&prefs.getBoolean("enabled",true)\n'
 GUARD_NEW = '        return s!=null&&context!=null&&prefs.getBoolean("enabled",true)\n'
+HOST_ATTACH_OLD = '        if(context!=null)return;context=service.getApplicationContext();\n'
+HOST_ATTACH_NEW = (
+    '        if(context!=null)return;\n'
+    '        Context app=service.getApplicationContext();\n'
+    '        context=app!=null?app:service;\n'
+    '        if(prefs instanceof Prefs)((Prefs)prefs).attach(context);\n'
+)
+BODY_FIELD_OLD = '    private boolean wakeErrorLogged;\n'
+BODY_FIELD_NEW = '    private boolean wakeErrorLogged;\n    private boolean bodyFallbackLogged;\n'
+BODY_OLD = (
+    '        String title=bounded(x.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE,x.getCharSequence(Notification.EXTRA_TITLE)),160);\n'
+    '        String body=bounded(x.getCharSequence(Notification.EXTRA_BIG_TEXT,x.getCharSequence(Notification.EXTRA_TEXT)),4000);\n'
+    '        int number=Math.max(1,n.number);String fingerprint=s.getPostTime()+"\\n"+title+"\\n"+body;\n'
+    '        android.os.Parcelable[] messages=x.getParcelableArray(Notification.EXTRA_MESSAGES);\n'
+    '        if(messages!=null&&messages.length>0){\n'
+    '            number=Math.max(number,messages.length);\n'
+    '            if(messages[messages.length-1] instanceof Bundle){\n'
+    '                Bundle b=(Bundle)messages[messages.length-1];body=bounded(b.getCharSequence("text"),4000);\n'
+    '                android.app.Person person=b.getParcelable("sender_person",android.app.Person.class);\n'
+    '                String sender=bounded(person==null?b.getCharSequence("sender"):person.getName(),160);\n'
+    '                if(!sender.isEmpty())title=sender;\n'
+    '                fingerprint=b.getLong("time")+"\\n"+sender+"\\n"+body;\n'
+    '            }\n'
+    '        }\n'
+)
+BODY_NEW = (
+    '        // ChatNotify adapter: ignore empty EXTRA_BIG_TEXT / empty message entries instead of hiding the notification body.\n'
+    '        String title=bounded(x.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE),160);\n'
+    '        if(title.isEmpty())title=bounded(x.getCharSequence(Notification.EXTRA_TITLE),160);\n'
+    '        String body=bounded(x.getCharSequence(Notification.EXTRA_BIG_TEXT),4000);\n'
+    '        boolean bodyFallback=body.isEmpty();\n'
+    '        if(body.isEmpty())body=bounded(x.getCharSequence(Notification.EXTRA_TEXT),4000);\n'
+    '        int number=Math.max(1,n.number);String fingerprint=s.getPostTime()+"\\n"+title+"\\n"+body;\n'
+    '        android.os.Parcelable[] messages=x.getParcelableArray(Notification.EXTRA_MESSAGES);\n'
+    '        if(messages!=null&&messages.length>0){\n'
+    '            number=Math.max(number,messages.length);\n'
+    '            for(int i=messages.length-1;i>=0;i--){\n'
+    '                if(!(messages[i] instanceof Bundle))continue;\n'
+    '                Bundle b=(Bundle)messages[i];\n'
+    '                String text=bounded(b.getCharSequence("text"),4000);\n'
+    '                if(text.isEmpty())continue;\n'
+    '                if(!text.equals(body))bodyFallback=true;\n'
+    '                body=text;\n'
+    '                android.app.Person person=b.getParcelable("sender_person",android.app.Person.class);\n'
+    '                String sender=bounded(person==null?b.getCharSequence("sender"):person.getName(),160);\n'
+    '                if(!sender.isEmpty())title=sender;\n'
+    '                fingerprint=b.getLong("time")+"\\n"+sender+"\\n"+body;\n'
+    '                break;\n'
+    '            }\n'
+    '        }\n'
+    '        if(bodyFallback&&!bodyFallbackLogged){bodyFallbackLogged=true;module.info("Notification body fallback used");}\n'
+)
 
 
 def patch_attach_context(text: str) -> str:
     """SystemUI 的 Context#getApplicationContext() 可能为 null，attach 不能把 context 置空。"""
     if 'attached using raw context' in text:
+        if '((Prefs)prefs).attach(context)' not in text:
+            marker = '        context=app!=null?app:c;\n'
+            if marker not in text:
+                raise RuntimeError("上游 SourceBridge.attach 已变化，无法挂接设置事件监听")
+            text = text.replace(marker, marker + '        if(prefs instanceof Prefs)((Prefs)prefs).attach(context);\n', 1)
         return text
     if ATTACH_OLD not in text:
         raise RuntimeError("上游 SourceBridge.attach 的上下文处理逻辑已变化，请先核对空 Context 修复")
@@ -102,6 +160,25 @@ def patch_attach_context(text: str) -> str:
         raise RuntimeError("上游 SourceBridge 的通知回调/原生弹窗抑制逻辑已变化，请先核对空 Context 修复")
     text = text.replace(HOOK_OLD, HOOK_NEW, 1)
     return text.replace(GUARD_OLD, GUARD_NEW, 1)
+
+
+def patch_body_extraction(text: str) -> str:
+    """某些应用带空 EXTRA_BIG_TEXT 或空消息项，不能覆盖已有标题/正文，否则展开卡片正文为空。"""
+    if 'Notification body fallback used' in text:
+        return text
+    if BODY_FIELD_OLD not in text or BODY_OLD not in text:
+        raise RuntimeError("上游 SourceBridge 的通知正文提取逻辑已变化，请核对空正文回退修复")
+    text = text.replace(BODY_FIELD_OLD, BODY_FIELD_NEW, 1)
+    return text.replace(BODY_OLD, BODY_NEW, 1)
+
+
+def patch_host_attach(text: str) -> str:
+    """原子岛服务 Context 兜底，并挂接宿主 MODULE_EVENT 以实时同步常驻等设置。"""
+    if '((Prefs)prefs).attach(context)' in text:
+        return text
+    if HOST_ATTACH_OLD not in text:
+        raise RuntimeError("上游 IslandHost.attach 已变化，请核对设置事件监听与 Context 兜底")
+    return text.replace(HOST_ATTACH_OLD, HOST_ATTACH_NEW, 1)
 
 
 def main() -> int:
@@ -127,6 +204,9 @@ def main() -> int:
             if path.name == "SourceBridge.java":
                 text = patch_fatal_guard(text)
                 text = patch_attach_context(text)
+                text = patch_body_extraction(text)
+            if path.name == "IslandHost.java":
+                text = patch_host_attach(text)
             (src / path.name).write_text(text, encoding="utf-8")
         helpers = work / "helpers"
         helpers.mkdir(parents=True)

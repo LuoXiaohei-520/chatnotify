@@ -23,8 +23,11 @@ common.verify_package(
         b"notify island host hook ready",
         b"continuing without final guard",
         b"attached using raw context",
+        b"Notification body fallback used",
+        b"io.github.luoxiaohei_520.chatnotify.MODULE_EVENT",
+        b"host_enabled",
     ],
-    ["notify_enabled", "notify_click_small_window"],
+    ["notify_enabled", "notify_resident", "notify_click_small_window"],
 )
 
 import publish_module as pub  # noqa: E402
