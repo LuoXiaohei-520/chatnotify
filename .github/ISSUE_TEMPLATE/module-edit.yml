@@ -5,9 +5,17 @@ body:
   - type: markdown
     attributes:
       value: |
-        表单已填入当前保存的模块信息，直接修改需要变更的字段后提交即可。
-        未改动的字段保持原样；清空某个可选字段会移除对应信息。
+        表单已自动填入当前保存的模块信息，直接修改需要变更的字段后提交即可。
+        未改动的字段保持原样；清空可选字段会移除对应信息（模块名称不能为空）。
         「模块包」不替换请留空；替换时请上传新的 APK 或模块 zip，并保留生成的 github.com 链接。
+  - type: input
+    id: module_key
+    attributes:
+      label: 模块通道与编号
+      description: 请勿修改；格式为 stable:模块编号（正式版）或 beta:模块编号（测试版）
+      placeholder: stable:fucsuperx
+    validations:
+      required: true
   - type: input
     id: module_name
     attributes:
@@ -31,35 +39,35 @@ body:
       placeholder: 例如：LuoZe0y
     validations:
       required: false
-  - type: input
+  - type: textarea
     id: author_link
     attributes:
       label: 开发者关注链接
-      description: 多个链接用空格隔开；清空可移除
+      description: 每行一个链接；清空可移除
       placeholder: https://github.com/xxx
     validations:
       required: false
-  - type: input
+  - type: textarea
     id: systems
     attributes:
       label: 支持的系统版本
-      description: 多个用顿号或逗号隔开；清空可移除
+      description: 每行一条；清空可移除
       placeholder: 例如：OriginOS 7
     validations:
       required: false
-  - type: input
+  - type: textarea
     id: devices
     attributes:
       label: 支持的机型
-      description: 多个用顿号或逗号隔开；清空可移除
+      description: 每行一条；清空可移除
       placeholder: 例如：vivo / iQOO OriginOS 7 机型
     validations:
       required: false
-  - type: input
+  - type: textarea
     id: scope_versions
     attributes:
       label: 支持的作用域版本
-      description: 多个用顿号或逗号隔开；清空可移除
+      description: 每行一条；清空可移除
       placeholder: 例如：系统界面插件 17.0.8.42
     validations:
       required: false
@@ -67,7 +75,7 @@ body:
     id: open_source
     attributes:
       label: 原始开源链接
-      description: 用于展示并绑定自动更新；清空可移除
+      description: 模块自身对应的原始开源仓库，用于展示并绑定自动更新；清空可移除
       placeholder: https://github.com/作者/项目
     validations:
       required: false
@@ -84,7 +92,7 @@ body:
     id: changelog
     attributes:
       label: 更新日志
-      description: 一行一条；直接修改即可
+      description: 每行一条，提交后自动编号；清空可移除
       placeholder: |
         1. 修复已知问题
     validations:
