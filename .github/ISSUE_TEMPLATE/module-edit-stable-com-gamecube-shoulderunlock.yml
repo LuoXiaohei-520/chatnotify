@@ -1,5 +1,5 @@
-name: "修改模块信息（正式版 · iQOO游戏肩键解锁模块）"
-description: "修改 iQOO游戏肩键解锁模块 的模块信息或替换模块包（仅管理员）"
+name: "修改模块信息（正式版 · iQOO游戏肩键黑名单解锁）"
+description: "修改 iQOO游戏肩键黑名单解锁 的模块信息或替换模块包（仅管理员）"
 title: "[模块修改] stable:com-gamecube-shoulderunlock"
 body:
   - type: markdown
@@ -21,7 +21,7 @@ body:
     attributes:
       label: "模块名称"
       description: "模块在列表和详情页显示的名称"
-      value: "iQOO游戏肩键解锁模块"
+      value: "iQOO游戏肩键黑名单解锁"
     validations:
       required: true
   - type: textarea
