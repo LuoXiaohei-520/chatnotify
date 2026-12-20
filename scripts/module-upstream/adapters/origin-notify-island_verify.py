@@ -22,6 +22,7 @@ common.verify_package(
         b"notify island source ready",
         b"notify island host hook ready",
         b"continuing without final guard",
+        b"attached using raw context",
     ],
     ["notify_enabled", "notify_click_small_window"],
 )
@@ -35,3 +36,6 @@ if str(_meta.get("version") or "") not in str(_meta.get("description") or ""):
     raise RuntimeError("模块简介未同步到当前上游版本")
 if not str(_meta.get("updateLog") or "").strip():
     raise RuntimeError("缺少更新日志")
+
+if b"listener.getApplicationContext" in _dex:
+    raise RuntimeError("通知回调仍在使用可能为空的 listener.getApplicationContext()")

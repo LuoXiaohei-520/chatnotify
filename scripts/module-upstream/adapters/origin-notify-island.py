@@ -77,6 +77,33 @@ def patch_fatal_guard(text: str) -> str:
     raise RuntimeError("上游 SourceBridge 的原生弹窗最终防线逻辑已变化，请先核对并保留非致命降级")
 
 
+ATTACH_OLD = '        if(context!=null)return;context=c.getApplicationContext();\n'
+ATTACH_NEW = (
+    '        if(context!=null||c==null)return;\n'
+    '        // ChatNotify adapter: SystemUI system/listener context may return null from getApplicationContext().\n'
+    '        Context app=c.getApplicationContext();\n'
+    '        if(app==null)module.info("SystemUI bridge attached using raw context");\n'
+    '        context=app!=null?app:c;\n'
+)
+HOOK_OLD = 'if(context==null)attach(listener.getApplicationContext());'
+HOOK_NEW = 'if(context==null)attach(listener);'
+GUARD_OLD = '        return s!=null&&prefs.getBoolean("enabled",true)\n'
+GUARD_NEW = '        return s!=null&&context!=null&&prefs.getBoolean("enabled",true)\n'
+
+
+def patch_attach_context(text: str) -> str:
+    """SystemUI 的 Context#getApplicationContext() 可能为 null，attach 不能把 context 置空。"""
+    if 'attached using raw context' in text:
+        return text
+    if ATTACH_OLD not in text:
+        raise RuntimeError("上游 SourceBridge.attach 的上下文处理逻辑已变化，请先核对空 Context 修复")
+    text = text.replace(ATTACH_OLD, ATTACH_NEW, 1)
+    if HOOK_OLD not in text or GUARD_OLD not in text:
+        raise RuntimeError("上游 SourceBridge 的通知回调/原生弹窗抑制逻辑已变化，请先核对空 Context 修复")
+    text = text.replace(HOOK_OLD, HOOK_NEW, 1)
+    return text.replace(GUARD_OLD, GUARD_NEW, 1)
+
+
 def main() -> int:
     tag = os.environ.get("UPSTREAM_TAG", "").strip()
     version = common.clean_version(tag)
@@ -99,6 +126,7 @@ def main() -> int:
             text = re.sub(r"\bModuleMain\b", "HostModule", text)
             if path.name == "SourceBridge.java":
                 text = patch_fatal_guard(text)
+                text = patch_attach_context(text)
             (src / path.name).write_text(text, encoding="utf-8")
         helpers = work / "helpers"
         helpers.mkdir(parents=True)

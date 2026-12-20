@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -12,11 +13,75 @@ import compatibility_meta as compat
 import publish_module as base
 import sync_review_index as scan
 
+DAILY_UPLOAD_LIMIT = 2
+SHANGHAI_TZ = timezone(timedelta(hours=8))
 _STATE: dict[str, Any] = {}
 _UPSTREAM_DIR = Path(__file__).resolve().parents[1] / "module-upstream"
 if str(_UPSTREAM_DIR) not in sys.path:
     sys.path.insert(0, str(_UPSTREAM_DIR))
 import bind_upstream  # noqa: E402
+
+
+def _daily_upload_count(author: str) -> int | None:
+    """统计账号今天（北京时间自然日）已成功发布的上传 Issue 数量。"""
+    if not author or not os.environ.get("GITHUB_TOKEN", "").strip() or not os.environ.get("GITHUB_REPOSITORY", "").strip():
+        return None
+    today = datetime.now(SHANGHAI_TZ).date()
+    count = 0
+    for page in range(1, 6):
+        response = base.github_api(
+            "GET",
+            "issues",
+            params={
+                "creator": author,
+                "state": "closed",
+                "sort": "updated",
+                "direction": "desc",
+                "per_page": 100,
+                "page": page,
+            },
+        )
+        if response is None or response.status_code != 200:
+            status = response.status_code if response is not None else "无响应"
+            raise base.PublishError(f"读取今日上传记录失败（HTTP {status}），请稍后重试")
+        items = response.json()
+        if not isinstance(items, list):
+            raise base.PublishError("读取今日上传记录失败，请稍后重试")
+        if not items:
+            break
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            user = item.get("user") if isinstance(item.get("user"), dict) else {}
+            if str(user.get("login") or "").lower() != author.lower():
+                continue
+            if not str(item.get("title") or "").startswith("[模块上传]"):
+                continue
+            if item.get("state") != "closed" or item.get("state_reason") != "completed":
+                continue
+            closed_at = item.get("closed_at")
+            if not closed_at:
+                continue
+            try:
+                closed = datetime.fromisoformat(str(closed_at).replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if closed.tzinfo is None:
+                closed = closed.replace(tzinfo=timezone.utc)
+            if closed.astimezone(SHANGHAI_TZ).date() == today:
+                count += 1
+        if len(items) < 100:
+            break
+    return count
+
+
+def _enforce_daily_limit() -> None:
+    author = os.environ.get("ISSUE_AUTHOR", "").strip().lstrip("@")
+    uploaded_today = _daily_upload_count(author)
+    if uploaded_today is not None and uploaded_today >= DAILY_UPLOAD_LIMIT:
+        raise base.PublishError(
+            f"每个账号每天最多上传 {DAILY_UPLOAD_LIMIT} 个模块，今天已成功上传 {uploaded_today} 个，请明天再试。"
+        )
 
 
 def _format_final_success(result: dict[str, Any]) -> str:
@@ -95,6 +160,7 @@ def main() -> int:
     original_apply_form_metadata = base.apply_form_metadata
 
     def apply_form_metadata_with_defaults(meta: dict[str, Any], issue_body: str) -> None:
+        _enforce_daily_limit()
         original_apply_form_metadata(meta, issue_body)
         compat.fill_compatibility(meta)
 
