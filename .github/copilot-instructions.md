@@ -1,9 +1,11 @@
 # 适配机器人指令（永久生效）
 
-处理本仓库任何扩展模块上游适配、`[上游更新待适配]` Issue、`scripts/module-upstream/adapters/*` 或宿主插件接口变更前，必须先完整阅读根目录 `AGENTS.md`，并严格执行其中规则。三条底线：
+处理本仓库任何扩展模块上游适配、`[上游更新待适配]` Issue、`scripts/module-upstream/adapters/*` 或宿主插件接口变更前，必须先完整阅读根目录 `AGENTS.md` 与 `scripts/module-upstream/FIX_LESSONS.md`，并严格执行其中规则。三条底线：
 
 1. 适配桥接不能保留空实现/固定返回 `false` 的桩（例如 FucSuperX 的 `deoptimize(Member)` 必须转发到 `PluginContext.deoptimize(Executable)` 与宿主 libxposed 的 `deoptimize`，并同步 `publish_module.py` 的 `PLUGIN_API_SOURCES` 与快照 `api/`（`_common.copy_plugin_api` 也会校验并补齐））。
 2. 上游可选最终防线 Hook 安装失败绝不能抛异常中止主桥接（例如通知上岛 2.0.10 的 `NativeHeadsUpGuard` 必须降级为日志继续，verify 必须检查 `continuing without final guard` 存在且 `aborting SystemUI bridge` 不存在）。
 3. 模块更新后必须重载作用域进程，重打包必须递增 `versionCode`（即使上游版本号不变）。只替换共享 DEX 文件不会让运行中进程里的旧代码失效；宿主更新已启用模块后必须终止对应作用域进程。校验脚本需确认最终 DEX 含修复特征、versionCode 大于线上版本；发布后回读 `modules.json` 校验。用户反馈“更新后全失效”时先查旧 DEX/作用域注入，不要只重复改补丁。
 
 每次同步还要检查新增 API 映射、空实现桩、`throw new IllegalStateException` / fail-closed 路径、attach 时机和新增偏好键；补丁匹配不到上游源码时必须报错交人工确认，禁止静默跳过。
+
+每次修复适配问题后，必须把现象、根因、修复和回归门禁追加到 `scripts/module-upstream/FIX_LESSONS.md` 并同步更新规则/校验脚本，不能只修当前模块包。
