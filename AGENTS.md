@@ -53,3 +53,9 @@
 - 宿主设置变更不是靠 `SharedPreferences` 回调，而是 `PluginStore.setSetting` 发送 `io.github.luoxiaohei_520.chatnotify.MODULE_EVENT` 广播（`id` + `settings` JSON 权威快照）；且宿主读取设置默认有 3 秒缓存。适配模板 `Prefs` 必须是可监听、可接收该广播的 SharedPreferences：收到本模块 `id` 的 `settings` 后更新快照并通知 listener，`enabled` 同时受 `host_enabled` 约束；`SourceBridge.attach`、`IslandHost.attach` 必须在取得 Context 后调用 `Prefs.attach(context)`。否则会出现“原子岛常驻开关打开后无效/要等重启”。已发生事故：OriginOS-Notify-Island 20013 的 `Prefs` 监听/edit 全是 no-op，常驻设置变化不触发 `IslandHost.settingsChanged()`。
 - `origin-notify-island.py` 必须保留 `patch_body_extraction`、`patch_attach_context`、`patch_host_attach`、`patch_card_layout` 补丁，匹配不到必须报错；`origin-notify-island_verify.py` 必须检查 DEX 含 `Card height adaptive enabled`、`Notification newest message selected`、`Notification body fallback used`、`Landroid/text/StaticLayout$Builder;` 及 `io.github.luoxiaohei_520.chatnotify.MODULE_EVENT`、`host_enabled` 和设置项 `notify_resident`；同步更新 `notify-island-helpers.zip` 后再发布测试版。
 - 展开卡片高度必须随正文行数自适应（恢复旧稳定包 1.1.14/2.0.7 的 `cardHeight(body)` 与 `onMeasure` 逻辑），空间不足时优先隐藏手柄、压缩顶部留白，禁止只按偏矮的 `musicCardHeight()` 固定高度把正文挤出不可见；消息数组必须按 `time` 取最新一条，空正文或 QQ 的 `"-"` 占位必须回退到 `EXTRA_TEXT`。
+
+## 8. 模块索引发布必须并发安全，禁止整份回写旧 modules.json
+
+- 所有修改正式版/测试版 `modules.json` 的流程（自动上传、转正移出测试版、下架）必须通过 Gitee contents API 读取最新索引与文件 sha，只局部替换或移除本模块条目，写入使用当前 sha；遇到 400/409/412/422 写入冲突必须重新读取最新索引后重试。
+- 禁止在任务开始时读取整份 `modules.json`（尤其是带 60 秒缓存的 raw 地址）并在上传模块文件后整份回写，否则并发发布不同模块时会互相覆盖元数据，表现为正式版仍显示旧版本，zip 与索引摘要不一致导致「模块仓库数据异常」。
+- 已发生事故：FucSuperX 4.3.2（40303）转正后与通知上岛 2.0.10 并发发布，通知上岛任务用旧索引覆盖了 FucSuperX 元数据，正式版显示 4.3.1 且无法下载；修复入口为 `publish_module.py` 的 `read_live_index` / `mutate_live_index` / `replace_module_entry` / `remove_module_entry`。发布后必须回读线上索引与模块 zip 核对 version/size/md5；详细记录见 `FIX_LESSONS.md` 第 8 条。
