@@ -12,6 +12,9 @@ import tempfile
 import zipfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
+
+import requests
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts" / "module-upload"))
@@ -100,11 +103,48 @@ def build_java_module(source_dirs: list[Path], api_dir: Path, meta: dict[str, An
         archive.writestr("classes.dex", dex)
 
 
+def upstream_update_log(default: str) -> str:
+    """优先使用上游 Release 的更新说明，没有内容或读取失败时退回默认文案。"""
+    body = os.environ.get("UPSTREAM_RELEASE_BODY", "").strip()
+    if not body:
+        repo = os.environ.get("UPSTREAM_REPO", "").strip()
+        tag = os.environ.get("UPSTREAM_TAG", "").strip()
+        if repo and tag:
+            headers = {"Accept": "application/vnd.github+json", "User-Agent": "ChatNotify-Upstream-Sync"}
+            token = os.environ.get("GITHUB_TOKEN", "").strip()
+            if token:
+                headers["Authorization"] = f"Bearer {token}"
+            try:
+                response = requests.get(
+                    f"https://api.github.com/repos/{repo}/releases/tags/{quote(tag, safe='')}",
+                    headers=headers,
+                    timeout=30,
+                )
+                if response.status_code == 200:
+                    data = response.json()
+                    if isinstance(data, dict):
+                        body = str(data.get("body") or "").strip()
+            except (requests.RequestException, ValueError):
+                body = ""
+    lines: list[str] = []
+    for raw in body.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("<!--"):
+            continue
+        line = re.sub(r"^#+\s*", "", line)
+        line = re.sub(r"^(?:[-*•]+|\d+[.、)])\s*", "", line).strip()
+        if line and line not in lines:
+            lines.append(line)
+    if not lines:
+        return default
+    return "\n".join(f"{index}. {line}" for index, line in enumerate(lines, 1))
+
+
 def write_meta(meta: dict[str, Any], version: str, update_log: str) -> dict[str, Any]:
     meta = dict(meta)
     meta["version"] = version
     meta["versionCode"] = next_version_code(meta, version)
-    meta["updateLog"] = update_log
+    meta["updateLog"] = upstream_update_log(update_log)
     return meta
 
 
