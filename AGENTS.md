@@ -37,3 +37,10 @@
 
 - 每次修复扩展模块适配问题、宿主插件兼容问题或自动适配流程自身发现的问题后，必须把「现象、根因、修复、回归门禁」追加到 `scripts/module-upstream/FIX_LESSONS.md`，并同步更新相关 `AGENTS.md` / `.github/copilot-instructions.md` / `scripts/module-upstream/README.md` 与校验脚本。
 - 只修当前模块包、不把根因写回机器人的规则、适配器或 verify 脚本，视为未完成；后续自动同步必须能从 `FIX_LESSONS.md` 和校验脚本中看到对应检查项，避免同类问题反复出现。
+
+
+## 6. 支持热切换的模块不能丢失 `hotToggle` 元数据
+
+- 适配源码快照的 `module.json` 声明 `hotToggle: true` 时，发布包必须保留 `hotToggle` 和 `hotOff`。禁止只使用正式版索引里的旧元数据作为基础而丢掉这两个字段；`_common.preserve_hot_toggle` 负责带入，`fucsuperx.py`、`originmodifier.py` 必须在快照未声明 `hotToggle=true` 时报错。
+- 宿主只有在模块包 `module.json` 明确声明 `hotToggle: true` 时，关闭/开启/删除模块才会走广播热切换而不调用 `killScopes`。字段丢失会表现为“开关或删除模块就自动重启系统界面”。已发生事故：FucSuperX 4.3.2（40302）适配包丢失 `hotToggle`，在正式版和测试版开关/删除都会重启系统界面。
+- 支持热切换模块的 verify 必须检查最终 `module.json` 的 `hotToggle` 为 `true`，并检查 DEX 包含 `MODULE_EVENT`、`host_enabled` 和热切换接收器标记（如 FucSuperX 的 `conf receiver ready`）。后续同步必须保持该检查。
