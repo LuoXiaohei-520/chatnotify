@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import tempfile
@@ -33,6 +34,13 @@ def main() -> int:
         if "ctx.deoptimize(" not in bridge_text:
             raise RuntimeError("FucSuperX 适配桥接仍是空 deoptimize 实现，必须转发到 PluginContext.deoptimize")
         meta = common.write_meta(common.base_meta(), version, f"1. 同步上游 FucSuperX {version}。")
+        snapshot_meta_path = snapshot / "module.json"
+        if not snapshot_meta_path.is_file():
+            raise RuntimeError("FucSuperX 适配快照缺少 module.json，无法确认热切换声明")
+        snapshot_meta = json.loads(snapshot_meta_path.read_text(encoding="utf-8"))
+        if snapshot_meta.get("hotToggle") is not True:
+            raise RuntimeError("FucSuperX 适配快照未声明 hotToggle=true，开关/删除会触发宿主重启系统界面")
+        meta = common.preserve_hot_toggle(meta, snapshot_meta)
         sources = [snapshot / "src"]
         if (snapshot / "stubs").is_dir():
             sources.append(snapshot / "stubs")

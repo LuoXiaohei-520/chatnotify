@@ -150,6 +150,24 @@ def write_meta(meta: dict[str, Any], version: str, update_log: str) -> dict[str,
     return meta
 
 
+def preserve_hot_toggle(meta: dict[str, Any], snapshot_meta: dict[str, Any]) -> dict[str, Any]:
+    """快照声明热切换时必须把 hotToggle/hotOff 带进发布包，避免宿主回退到重启作用域进程。"""
+    meta = dict(meta)
+    meta.pop("hotToggle", None)
+    meta.pop("hotOff", None)
+    if snapshot_meta.get("hotToggle") is True:
+        meta["hotToggle"] = True
+        hot_off = snapshot_meta.get("hotOff")
+        if isinstance(hot_off, dict):
+            clean = {
+                str(key): value for key, value in hot_off.items()
+                if isinstance(value, (bool, int, float, str))
+            }
+            if clean:
+                meta["hotOff"] = clean
+    return meta
+
+
 def copy_plugin_api(target: Path) -> None:
     # 复用发布脚本里维护的宿主接口源码，避免适配器树里重复维护一份定义。
     for name, code in pub.PLUGIN_API_SOURCES.items():

@@ -286,6 +286,7 @@ ADAPTER_RULES = """
 2. **可选最终防线不能致命**：上游新增的 `NativeHeadsUpGuard` 等可选/兜底 Hook 安装失败时，只能降级记日志，禁止抛异常中止主桥接（否则像通知上岛 2.0.10 那样 `SourceBridge.install` 失败，整个模块完全失效）。适配器必须把致命分支改为非致命；校验脚本必须确认降级标记存在且致命文案不存在；上游结构变化匹配不到时必须报错交由人工确认，不能静默放过。
 3. **同步前检查清单**：逐项检查新增 API 映射、空实现桩、`throw new IllegalStateException` / fail-closed 路径、主入口 attach 时机、`SharedPreferences` no-op 对新键的影响；验证脚本覆盖这些不变量后再发布测试版。
 4. **更新必须重载旧 DEX**：只替换共享 DEX 不会让已运行的作用域进程加载新代码（宿主按 `id@token` 去重）；宿主更新已启用模块后必须终止对应作用域进程（`PluginStore.install` → `killScopes`）。修复包即使上游版本号不变也必须递增 `versionCode`；校验脚本确认最终 DEX 含修复特征且 versionCode 大于线上版本，发布后回读 `modules.json` 校验。用户反馈“更新后全失效”时先查旧 DEX/作用域注入，不要只重复改补丁。
+5. **热切换元数据不能丢失**：适配源码快照的 `module.json` 声明 `hotToggle: true` 时，必须用 `_common.preserve_hot_toggle` 把 `hotToggle`/`hotOff` 带入发布包；禁止只沿用正式版索引旧元数据导致字段丢失，否则宿主关闭/开启/删除模块会调用 `killScopes` 自动重启系统界面。FucSuperX、OriginModifier 适配器必须在快照缺少 `hotToggle=true` 时报错；verify 必须确认 `hotToggle=true` 且 DEX 含 `MODULE_EVENT`、`host_enabled` 热切换接收器标记（FucSuperX 还要含 `conf receiver ready`）。
 """
 
 
