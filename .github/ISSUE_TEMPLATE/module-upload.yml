@@ -1,12 +1,12 @@
 name: 上传扩展模块
-description: 上传模块源码 zip 或 APK，自动查杀并发布到测试版
+description: 上传模块源码 zip 或 APK，自动校验并发布到测试版（检测到恶意代码会自动驳回）
 title: "[模块上传] "
 body:
   - type: markdown
     attributes:
       value: |
         把编译好的 APK 或源码 zip 传到「模块包」即可，然后下方的各种模块信息建议也填写上。上面的“［模块上传］”请不要动它！
-        提交后会自动校验、查杀病毒并发布到测试版，无需等待人工审核。每个 GitHub 账号每天最多成功上传 2 个模块。
+        提交后会自动校验并发布到测试版，无需等待人工审核；如果检测到恶意代码就会自动驳回。每个 GitHub 账号每天最多成功上传 2 个模块。
   - type: textarea
     id: package
     attributes:
@@ -75,8 +75,19 @@ body:
     id: open_source
     attributes:
       label: 原始开源链接
-      description: 选填；正式版模块会绑定该开源项目，上游发布新版本后自动检查并尝试适配。
+      description: 选填；用于绑定自动更新，不是模块用到的开源项目声明。正式版模块会绑定该开源项目，上游发布新版本后自动检查并尝试适配。
       placeholder: 例如：https://github.com/LuoXiaohei-520/chatnotify/releases
+    validations:
+      required: false
+  - type: textarea
+    id: open_source_declaration
+    attributes:
+      label: 开源项目声明
+      description: 选填；填写模块用到的开源项目声明，会显示在模块详情页「开源项目声明」，与用于自动更新的「原始开源链接」不同。每行一条，格式：名称 | 链接 | 备注（备注可选）。留空会自动从源码/APK 的 module.json 读取 openSource，没有就不写。
+      placeholder: |
+        例如：
+        FucSuperX | https://github.com/LuZe0y/FucSuperX | GPL-3.0 · 原始模块，作者 LuZe0y
+        liquid-glass-react | https://github.com/rdev/liquid-glass-react | 高级材质来源于：
     validations:
       required: false
   - type: textarea
