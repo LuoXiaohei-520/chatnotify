@@ -27,7 +27,7 @@ jobs:
           python-version: "3.12"
       - name: 安装依赖
         run: python -m pip install --disable-pip-version-check requests
-      - name: 自动查杀并发布到测试版仓库
+      - name: 自动校验并发布到测试版仓库
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

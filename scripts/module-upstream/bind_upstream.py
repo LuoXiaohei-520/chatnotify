@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""上传模块带有原始开源链接时，自动登记到 upstreams.json 供定时检测上游版本与分支提交。"""
+"""上传模块填写原始开源链接（upstreamUrl）时，自动登记到 upstreams.json 供定时检测上游版本与分支提交。"""
 
 from __future__ import annotations
 
@@ -85,15 +85,10 @@ def write_upstreams(data: dict[str, Any], sha: str, message: str) -> None:
 
 
 def bind_upstream(meta: dict[str, Any], uploader: str = "") -> dict[str, Any]:
-    sources = meta.get("openSource") if isinstance(meta.get("openSource"), list) else []
-    urls = [
-        str(item.get("url") or "").strip()
-        for item in sources
-        if isinstance(item, dict) and str(item.get("url") or "").strip()
-    ]
-    repo = next((value for value in (github_repo_from_url(url) for url in urls) if value), "")
+    upstream_url = str(meta.get("upstreamUrl") or "").strip()
+    repo = github_repo_from_url(upstream_url) if upstream_url else ""
     if not repo:
-        return {"bound": False, "reason": "未找到 GitHub 开源链接"}
+        return {"bound": False, "reason": "未填写有效的 GitHub 原始开源链接"}
     module_id = str(meta.get("id") or "").strip()
     if not module_id:
         return {"bound": False, "reason": "缺少模块 ID"}

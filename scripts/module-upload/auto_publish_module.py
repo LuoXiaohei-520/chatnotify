@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""上传后自动查杀并发布到测试版，不再等待人工审核。"""
+"""上传后自动校验并发布到测试版，检测到恶意代码会自动驳回。"""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from typing import Any
 
 import compatibility_meta as compat
 import atomic_index as atomic
+import open_source
 import publish_module as base
 import sync_review_index as scan
 
@@ -97,7 +98,7 @@ def _format_final_success(result: dict[str, Any]) -> str:
         f"- MD5：`{result['md5']}`",
         f"- 测试版包：{result['downloadUrl']}",
         "",
-        "### 病毒查杀",
+        "### 恶意代码检测",
         "",
         f"- VirusTotal：{vt.get('summary', '未执行')}",
     ]
@@ -131,7 +132,7 @@ def _format_final_success(result: dict[str, Any]) -> str:
 
 
 def main() -> int:
-    # 去掉人工审核闸门：上传 Issue 经校验和查杀后直接自动发布到测试版。
+    # 去掉人工审核闸门：上传 Issue 经校验和恶意代码检测后直接自动发布到测试版。
     base.github_owner_decision = lambda _issue: "approve"
     base.ensure_label = lambda *_args, **_kwargs: None
     base.remove_label = lambda *_args, **_kwargs: None
@@ -145,7 +146,7 @@ def main() -> int:
         if str(vt.get("summary") or "").startswith("发现风险"):
             engines = "、".join(vt.get("engines") or [])
             raise base.PublishError(
-                "病毒查杀未通过：" + str(vt.get("summary")) + (f"（{engines}）" if engines else "")
+                "检测到恶意代码，已自动驳回：" + str(vt.get("summary")) + (f"（{engines}）" if engines else "")
             )
         _STATE["security"] = security
         _STATE["vt"] = vt
@@ -162,10 +163,21 @@ def main() -> int:
 
     def apply_form_metadata_with_defaults(meta: dict[str, Any], issue_body: str) -> None:
         _enforce_daily_limit()
-        original_apply_form_metadata(meta, issue_body)
+        original_apply_form_metadata(meta, open_source.mask_original_source_section(issue_body))
+        open_source.apply_upload_declarations(meta, issue_body)
         compat.fill_compatibility(meta)
 
     base.apply_form_metadata = apply_form_metadata_with_defaults
+    original_build_source_package = base.build_source_package
+
+    def build_source_package_with_open_source(raw_zip: bytes) -> tuple[dict[str, Any], bytes]:
+        meta, dex = original_build_source_package(raw_zip)
+        declarations = open_source.read_source_open_source(raw_zip)
+        if declarations:
+            meta["openSource"] = declarations
+        return meta, dex
+
+    base.build_source_package = build_source_package_with_open_source
     return base.main()
 
 
