@@ -1,175 +1,168 @@
 #!/usr/bin/env python3
-"""Remove a module from the beta ChatNotify module repository when its Issue is closed."""
+"""下架扩展模块：仅仓库所有者 GitHub 账号可以执行。"""
 
 from __future__ import annotations
 
-import hashlib
+import base64
+import json
 import os
 import re
 import sys
 import time
 from typing import Any
+from urllib.parse import quote
 
 import requests
 
 import atomic_index as atomic
 import publish_module as base
 
-OWNER_LOGIN = os.environ.get("OWNER_LOGIN", "LuoXiaohei-520")
-ISSUE_TITLE = os.environ.get("ISSUE_TITLE", "")
-ISSUE_AUTHOR = os.environ.get("ISSUE_AUTHOR", "")
-ISSUE_STATE = os.environ.get("ISSUE_STATE", "")
-ACTOR = os.environ.get("ACTOR", "")
-BETA_REPO = os.environ.get("BETA_REPO", "LuoXiaohei520/chatnotify-modules-beta")
-BETA_BRANCH = os.environ.get("BETA_BRANCH", "master")
-BETA_RAW_BASE = os.environ.get(
-    "BETA_RAW_BASE",
-    f"https://gitee.com/{BETA_REPO}/raw/{BETA_BRANCH}",
-).rstrip("/")
-TITLE_RE = re.compile(r"^\[模块下架\]\s*([A-Za-z0-9_-]{1,48})\s*$")
+OWNER_LOGIN = "LuoXiaohei-520"
+TITLE_RE = re.compile(r"^\[模块下架\]\s*(stable|beta):([A-Za-z0-9_-]{1,48})\s*$")
+REPOS = {
+    "stable": "LuoXiaohei520/chatnotify-modules",
+    "beta": "LuoXiaohei520/chatnotify-modules-beta",
+}
+CHANNEL_NAMES = {"stable": "正式版", "beta": "测试版"}
 
 
-def module_image_paths(module_id: str) -> list[str]:
-    prefix = f"images/{module_id}-"
-    response = requests.get(
-        f"https://gitee.com/api/v5/repos/{BETA_REPO}/contents/images",
-        params={"ref": BETA_BRANCH, "t": int(time.time() * 1000)},
-        headers={"Cache-Control": "no-cache", "Pragma": "no-cache"},
-        timeout=45,
+def github_request(method: str, path: str, payload: dict[str, Any] | None = None) -> requests.Response | None:
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    if not token or not repo:
+        return None
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    return requests.request(
+        method,
+        f"https://api.github.com/repos/{repo}/{path.lstrip('/')}",
+        headers=headers,
+        json=payload,
+        timeout=30,
     )
-    if response.status_code != 200:
-        return []
-    try:
-        items = response.json()
-    except ValueError:
-        return []
-    if not isinstance(items, list):
-        return []
-    return [
-        str(item.get("path"))
-        for item in items
-        if isinstance(item, dict) and str(item.get("path") or "").startswith(prefix)
-    ]
+
+
+def github_comment(body: str) -> None:
+    issue = os.environ.get("ISSUE_NUMBER", "").strip()
+    if issue:
+        github_request("POST", f"issues/{issue}/comments", {"body": body})
+
+
+def github_close(reason: str) -> None:
+    issue = os.environ.get("ISSUE_NUMBER", "").strip()
+    if issue:
+        github_request("PATCH", f"issues/{issue}", {"state": "closed", "state_reason": reason})
 
 
 def delete_file(path: str, message: str) -> None:
-    response = base.gitee_request("GET", f"contents/{path}", params={"ref": BETA_BRANCH})
-    if response.status_code == 404:
-        return
-    if response.status_code != 200:
-        raise base.publish_api_error(f"读取 {path}", response)
-    data = response.json()
-    sha = data.get("sha") if isinstance(data, dict) else None
+    sha = base.get_file_sha(path)
     if not sha:
-        raise base.PublishError(f"无法读取 {path} 的 sha")
-    response = base.gitee_request(
-        "DELETE",
-        f"contents/{path}",
-        payload={"message": message, "branch": BETA_BRANCH, "sha": sha},
+        return
+    response = requests.delete(
+        f"{base.GITEE_API}/repos/{base.GITEE_REPO}/contents/{quote(path, safe='')}",
+        params={
+            "access_token": base.GITEE_TOKEN,
+            "sha": sha,
+            "message": message,
+            "branch": base.GITEE_BRANCH,
+        },
+        timeout=60,
     )
     if response.status_code not in (200, 204):
-        raise base.publish_api_error(f"删除 {path}", response)
+        raise base.publish_api_error(f"删除 {path} ", response)
+
+
+def module_image_paths(module_id: str) -> list[str]:
+    response = base.gitee_request("GET", "contents/images", params={"ref": base.GITEE_BRANCH})
+    if response.status_code != 200:
+        return []
+    items = response.json()
+    if not isinstance(items, list):
+        return []
+    paths: list[str] = []
+    for item in items:
+        if not isinstance(item, dict) or item.get("type") not in (None, "file"):
+            continue
+        name = str(item.get("name") or "")
+        stem = str(item.get("path") or f"images/{name}")
+        if name.startswith(f"{module_id}-") or name.startswith(f"{module_id}."):
+            paths.append(stem)
+    return paths
 
 
 def verify_removed(module_id: str) -> None:
-    response = requests.get(
-        f"{BETA_RAW_BASE}/modules.json",
-        params={"t": int(time.time() * 1000)},
-        headers={"Cache-Control": "no-cache", "Pragma": "no-cache"},
-        timeout=45,
-    )
-    if response.status_code == 200:
-        try:
-            index = response.json()
-        except ValueError:
-            index = {}
-        modules = index.get("modules") if isinstance(index, dict) else []
-        if any(isinstance(item, dict) and item.get("id") == module_id for item in modules):
-            raise base.PublishError(f"模块 {module_id} 仍存在于测试版索引中")
-    package = requests.get(
-        f"{BETA_RAW_BASE}/modules/{module_id}.zip",
-        params={"t": int(time.time() * 1000)},
-        headers={"Cache-Control": "no-cache", "Pragma": "no-cache"},
-        timeout=45,
-    )
-    if package.status_code == 200:
-        # raw CDN 可能滞后，继续核对 contents API 的实时结果。
-        api = base.gitee_request("GET", f"contents/modules/{module_id}.zip", params={"ref": BETA_BRANCH})
-        if api.status_code == 200:
-            raise base.PublishError(f"模块包 {module_id}.zip 仍存在于测试版仓库中")
-    elif package.status_code not in (403, 404, 410):
-        raise base.PublishError(f"回读测试版模块包失败（HTTP {package.status_code}）")
-
-
-def remove_from_beta(module_id: str) -> None:
-    message = f"下架模块 {module_id}"
-    try:
-        target = atomic.remove_module_entry(base, module_id, message)
-    except base.PublishError as exc:
-        # 索引里没有该模块时也继续清理可能残留的模块包和源码。
-        print(f"索引移除提示：{exc}", file=sys.stderr)
-        target = None
-    paths = [f"modules/{module_id}.zip", f"source/{module_id}/module.json", f"source/{module_id}/classes.dex"]
-    preview = str(target.get("preview") or "") if isinstance(target, dict) else ""
-    preview_match = re.search(r"/raw/master/(images/[^?\s]+)", preview)
-    if preview_match:
-        paths.append(preview_match.group(1))
-    paths.extend(module_image_paths(module_id))
-    for path in dict.fromkeys(paths):
-        delete_file(path, message)
-    verify_removed(module_id)
-
-
-def fetch_beta_index() -> dict[str, Any]:
-    # 回读校验前直接调用实时 API：raw 地址在 Gitee 有 CDN 缓存。
-    response = requests.get(
-        f"{BETA_RAW_BASE}/modules.json",
-        params={"t": int(time.time() * 1000)},
-        headers={"Cache-Control": "no-cache", "Pragma": "no-cache"},
-        timeout=45,
-    )
-    if response.status_code != 200:
-        raise base.PublishError(f"读取测试版模块索引失败（HTTP {response.status_code}）")
-    try:
-        index = response.json()
-    except ValueError as exc:
-        raise base.PublishError("测试版模块索引不是有效 JSON") from exc
-    if not isinstance(index, dict) or not isinstance(index.get("modules"), list):
-        raise base.PublishError("测试版模块索引结构无效")
-    return index
+    for _ in range(4):
+        response = base.gitee_request("GET", "contents/modules.json", params={"ref": base.GITEE_BRANCH})
+        if response.status_code == 200:
+            data = response.json()
+            if isinstance(data, dict) and data.get("content"):
+                index = json.loads(base64.b64decode(data["content"]).decode("utf-8"))
+                ids = {
+                    item.get("id")
+                    for item in (index.get("modules") or [])
+                    if isinstance(item, dict)
+                }
+                if module_id not in ids:
+                    return
+        time.sleep(2)
+    raise base.PublishError("下架后回读线上索引仍存在该模块")
 
 
 def main() -> int:
     try:
-        match = TITLE_RE.match(ISSUE_TITLE.strip())
+        issue = base.load_issue_context()
+        title = str(os.environ.get("ISSUE_TITLE") or issue.get("title") or "").strip()
+        match = TITLE_RE.fullmatch(title)
         if not match:
-            raise base.PublishError("Issue 标题格式应为「[模块下架] 模块ID」")
-        module_id = match.group(1)
-        index = fetch_beta_index()
-        target = next(
-            (item for item in index["modules"] if isinstance(item, dict) and item.get("id") == module_id),
-            None,
-        )
-        if target is None:
-            verify_removed(module_id)
-            print(f"模块 {module_id} 已不在测试版中")
-            return 0
-        if ACTOR != OWNER_LOGIN and ACTOR != ISSUE_AUTHOR:
+            raise base.PublishError("下架标题格式不正确，应为「[模块下架] 通道:模块编号」")
+        channel, module_id = match.group(1), match.group(2)
+        author = str((issue.get("user") or {}).get("login") or "").strip()
+        actor = os.environ.get("ACTOR", "").strip()
+        if author != OWNER_LOGIN or (actor and actor != OWNER_LOGIN):
             raise base.PublishError(
-                "仅限模块上传者或开发者本人下架测试版模块"
-                f"（当前账号：{ACTOR or '未知'}）"
+                f"仅管理员账号 @{OWNER_LOGIN} 可以下架模块（当前提交账号：@{author or actor or '未知'}）"
             )
-        remove_from_beta(module_id)
-        print(f"已从测试版下架模块 {module_id}")
+        if not base.GITEE_TOKEN:
+            raise base.PublishError("服务端未配置 GITEE_TOKEN，无法下架模块")
+        repo = REPOS[channel]
+        base.GITEE_REPO = repo
+        base.GITEE_BRANCH = "master"
+        base.RAW_BASE = f"https://gitee.com/{repo}/raw/master"
+        base.DOWNLOAD_BASE = f"https://gitee.com/{repo}/raw/master/modules"
+
+        message = f"下架扩展模块 {module_id}"
+        target = atomic.remove_module_entry(base, module_id, message)
+        name = str(target.get("name") or module_id) if isinstance(target, dict) else module_id
+        paths = [f"modules/{module_id}.zip", f"source/{module_id}/module.json", f"source/{module_id}/classes.dex"]
+        preview = str(target.get("preview") or "") if isinstance(target, dict) else ""
+        preview_match = re.search(r"/raw/master/(images/[^?\s]+)", preview)
+        if preview_match:
+            paths.append(preview_match.group(1))
+        paths.extend(module_image_paths(module_id))
+        for path in dict.fromkeys(paths):
+            delete_file(path, message)
+        verify_removed(module_id)
+
+        github_comment(
+            "## 模块已下架\n\n"
+            f"- 模块：{name}（`{module_id}`）\n"
+            f"- 通道：{CHANNEL_NAMES[channel]}\n"
+            f"- 操作账号：@{author}\n\n"
+            "已从对应模块仓库移除，并回读线上索引确认下架。"
+        )
+        github_close("completed")
+        print(json.dumps({"unlisted": module_id, "channel": channel}, ensure_ascii=False))
         return 0
     except base.PublishError as exc:
+        github_comment(f"## 模块下架失败\n\n{exc}\n\n请确认模块编号、通道和提交账号后重试。")
         print(f"unlist failed: {exc}", file=sys.stderr)
         return 1
-    except requests.RequestException as exc:
-        print(f"unlist failed: 网络请求失败：{exc}", file=sys.stderr)
-        return 1
     except Exception as exc:  # noqa: BLE001 - workflow must report a clean status to the issue
-        print(f"unlist failed: 处理模块下架时出现异常：{exc}", file=sys.stderr)
+        github_comment(f"## 模块下架失败\n\n处理下架时出现异常：{exc}")
+        print(f"unlist failed: {exc}", file=sys.stderr)
         return 1
 
 
