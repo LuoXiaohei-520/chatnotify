@@ -58,4 +58,4 @@
 
 - 所有修改正式版/测试版 `modules.json` 的流程（自动上传、转正移出测试版、下架）必须通过 Gitee contents API 读取最新索引与文件 sha，只局部替换或移除本模块条目，写入使用当前 sha；遇到 400/409/412/422 写入冲突必须重新读取最新索引后重试。
 - 禁止在任务开始时读取整份 `modules.json`（尤其是带 60 秒缓存的 raw 地址）并在上传模块文件后整份回写，否则并发发布不同模块时会互相覆盖元数据，表现为正式版仍显示旧版本，zip 与索引摘要不一致导致「模块仓库数据异常」。
-- 已发生事故：FucSuperX 4.3.2（40303）转正后与通知上岛 2.0.10 并发发布，通知上岛任务用旧索引覆盖了 FucSuperX 元数据，正式版显示 4.3.1 且无法下载；修复入口为 `publish_module.py` 的 `read_live_index` / `mutate_live_index` / `replace_module_entry` / `remove_module_entry`。发布后必须回读线上索引与模块 zip 核对 version/size/md5；详细记录见 `FIX_LESSONS.md` 第 8 条。
+- 已发生事故：FucSuperX 4.3.2（40303）转正后与通知上岛 2.0.10 并发发布，通知上岛任务用旧索引覆盖了 FucSuperX 元数据，正式版显示 4.3.1 且无法下载；修复入口为 `atomic_index.py` 的 `read_live_index` / `mutate_live_index` / `replace_module_entry` / `remove_module_entry`。发布后必须回读线上索引与模块 zip 核对 version/size/md5；详细记录见 `FIX_LESSONS.md` 第 8 条。
