@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Gitee 模块索引并发安全读写：实时读取、局部合并、sha 冲突重试。"""
+
+from __future__ import annotations
+
+import base64
+import json
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable
+
+
+def read_live_index(pub: Any) -> tuple[dict[str, Any], str]:
+    """通过 contents API 读取最新 modules.json，避开 raw 地址最长 60 秒的 CDN 缓存。"""
+    response = pub.gitee_request("GET", "contents/modules.json", params={"ref": pub.GITEE_BRANCH})
+    if response.status_code != 200:
+        raise pub.publish_api_error("读取模块仓库索引", response)
+    data = response.json()
+    content = data.get("content") if isinstance(data, dict) else None
+    sha = data.get("sha") if isinstance(data, dict) else None
+    if not content or not sha:
+        raise pub.PublishError("模块仓库索引内容为空")
+    try:
+        index = json.loads(base64.b64decode(content).decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise pub.PublishError("模块仓库索引不是有效 JSON") from exc
+    if not isinstance(index, dict) or not isinstance(index.get("modules"), list):
+        raise pub.PublishError("模块仓库索引结构无效")
+    return index, str(sha)
+
+
+def is_index_conflict(response: Any) -> bool:
+    # Gitee 在文件 sha 过期时可能返回 400/409/412/422，统一按并发冲突重读后重试。
+    return response.status_code in (400, 409, 412, 422)
+
+
+def mutate_live_index(pub: Any, message: str, mutate: Callable[[dict[str, Any]], bool]) -> None:
+    """基于最新索引做局部合并；写入携带当前 sha，冲突时重新读取后重试。"""
+    last_error: Exception | None = None
+    for attempt in range(5):
+        index, sha = read_live_index(pub)
+        if mutate(index) is False:
+            return
+        index["updatedAt"] = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+        payload = {
+            "content": base64.b64encode(
+                (json.dumps(index, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+            ).decode("ascii"),
+            "message": message,
+            "branch": pub.GITEE_BRANCH,
+            "sha": sha,
+        }
+        response = pub.gitee_request("PUT", "contents/modules.json", payload=payload)
+        if response.status_code in (200, 201):
+            return
+        if is_index_conflict(response):
+            last_error = pub.publish_api_error("更新模块索引", response)
+            time.sleep(1 + attempt)
+            continue
+        raise pub.publish_api_error("更新模块索引", response)
+    raise last_error or pub.PublishError("更新模块索引失败：多次写入冲突")
+
+
+def replace_module_entry(pub: Any, module_id: str, entry: dict[str, Any], message: str) -> None:
+    def mutate(index: dict[str, Any]) -> bool:
+        modules = index["modules"]
+        existing = next((item for item in modules if isinstance(item, dict) and item.get("id") == module_id), None)
+        if existing:
+            old_code = existing.get("versionCode")
+            new_code = entry.get("versionCode")
+            if isinstance(old_code, int) and isinstance(new_code, int) and new_code < old_code:
+                raise pub.PublishError(f"模块索引中已存在更高版本（versionCode={old_code}），拒绝用 {new_code} 覆盖")
+            modules[modules.index(existing)] = entry
+        else:
+            modules.append(entry)
+        return True
+
+    mutate_live_index(pub, message, mutate)
+
+
+def remove_module_entry(pub: Any, module_id: str, message: str) -> dict[str, Any] | None:
+    removed: dict[str, Any] | None = None
+
+    def mutate(index: dict[str, Any]) -> bool:
+        nonlocal removed
+        modules = index["modules"]
+        target = next((item for item in modules if isinstance(item, dict) and item.get("id") == module_id), None)
+        if target is None:
+            return False
+        modules.remove(target)
+        removed = target
+        return True
+
+    mutate_live_index(pub, message, mutate)
+    return removed
+
+
+def publish_with_atomic_index(
+    pub: Any,
+    publish_func: Callable[[dict[str, Any], bytes, str], dict[str, Any]],
+    meta: dict[str, Any],
+    dex: bytes,
+    changelog: str,
+) -> dict[str, Any]:
+    """包装发布流程：开始时读实时索引，最终只把本模块条目合并进最新索引。"""
+    original_fetch = pub.fetch_index
+    original_put = pub.put_file
+    module_id = meta["id"]
+
+    def live_fetch() -> dict[str, Any]:
+        return read_live_index(pub)[0]
+
+    def atomic_put(path: str, content: bytes, message: str) -> None:
+        if path != "modules.json":
+            original_put(path, content, message)
+            return
+        index = json.loads(content.decode("utf-8"))
+        entry = next(
+            (item for item in index.get("modules", []) if isinstance(item, dict) and item.get("id") == module_id),
+            None,
+        )
+        if entry is None:
+            raise pub.PublishError("待发布模块未写入索引")
+        replace_module_entry(pub, module_id, entry, message)
+
+    pub.fetch_index = live_fetch
+    pub.put_file = atomic_put
+    try:
+        return publish_func(meta, dex, changelog)
+    finally:
+        pub.fetch_index = original_fetch
+        pub.put_file = original_put
