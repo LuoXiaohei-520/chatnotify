@@ -12,6 +12,7 @@ from typing import Any
 
 import requests
 
+import atomic_index as atomic
 import publish_module as pub
 import unlist_module as cleanup
 
@@ -133,7 +134,7 @@ def can_publish(beta_entry: dict[str, Any]) -> bool:
 def remove_beta_module(module_id: str) -> None:
     select_repo(BETA_REPO, BETA_BRANCH, BETA_RAW_BASE)
     message = f"模块转正后从测试版移除 {module_id}"
-    target = pub.remove_module_entry(module_id, message)
+    target = atomic.remove_module_entry(pub, module_id, message)
     paths = [f"modules/{module_id}.zip", f"source/{module_id}/module.json", f"source/{module_id}/classes.dex"]
     preview = str(target.get("preview") or "") if isinstance(target, dict) else ""
     preview_match = re.search(r"/raw/master/(images/[^?\s]+)", preview)
@@ -157,7 +158,7 @@ def promote(module_id: str, beta_entry: dict[str, Any] | None = None) -> dict[st
 
     select_repo(STABLE_REPO, STABLE_BRANCH, STABLE_RAW_BASE)
 
-    stable_index, _ = pub.read_live_index()
+    stable_index, _ = atomic.read_live_index(pub)
     existing = next(
         (item for item in stable_index["modules"] if isinstance(item, dict) and item.get("id") == module_id),
         None,
@@ -195,7 +196,7 @@ def promote(module_id: str, beta_entry: dict[str, Any] | None = None) -> dict[st
                 }
     if result is None:
         changelog = str(beta_entry.get("updateLog") or meta.get("updateLog") or "")
-        result = pub.publish(meta, dex, changelog)
+        result = atomic.publish_with_atomic_index(pub, pub.publish, meta, dex, changelog)
     try:
         remove_beta_module(module_id)
     except Exception as exc:  # noqa: BLE001 - 正式版已发布，需明确提示清理失败
