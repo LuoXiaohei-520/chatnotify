@@ -49,3 +49,9 @@ jobs:
             git commit -m "记录上游版本检查状态"
             git push
           fi
+      - name: 同步修改表单模板
+        if: success()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: python scripts/module-upload/sync_edit_templates.py

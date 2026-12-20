@@ -5,7 +5,7 @@ on:
     types: [opened, edited]
 
 permissions:
-  contents: read
+  contents: write
   issues: write
 
 concurrency:
@@ -32,3 +32,10 @@ jobs:
           ISSUE_TITLE: ${{ github.event.issue.title }}
           ACTOR: ${{ github.event.sender.login }}
         run: python scripts/module-upload/unlist_module.py
+
+      - name: 同步修改表单模板
+        if: success()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: python scripts/module-upload/sync_edit_templates.py
