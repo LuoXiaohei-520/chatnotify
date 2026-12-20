@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import compatibility_meta as compat
+import atomic_index as atomic
 import publish_module as base
 import sync_review_index as scan
 
@@ -150,7 +151,7 @@ def main() -> int:
         _STATE["vt"] = vt
         # publish() 内部会再次生成模块包，这里复用已查杀的字节，避免 ZIP 时间戳变化导致检测与上架内容不一致。
         base.build_canonical_package = lambda _meta, _dex: canonical
-        result = original_publish(meta, dex, changelog)
+        result = atomic.publish_with_atomic_index(base, original_publish, meta, dex, changelog)
         _STATE["upstream"] = bind_upstream.bind_upstream(
             meta, os.environ.get("ISSUE_AUTHOR", "") or str(meta.get("uploader") or "")
         )
