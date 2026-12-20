@@ -66,5 +66,5 @@
 
 - 现象：上传表单只有「原始开源链接」，发布脚本却把它写入 `openSource`，导致模块详情页的「开源项目声明」显示的是用于自动更新的上游仓库；源码 zip 自带的 `openSource` 声明也未被识别。
 - 根因：`publish_module.apply_form_metadata` 把「原始开源链接」直接覆盖到 `meta["openSource"]`，`bind_upstream.py` 也从 `openSource` 推断上游；`build_source_package` 只读取 AndroidManifest，没有读取源码包里的 `module.json`。
-- 修复：新增 `scripts/module-upload/open_source.py` 与 `upstreamUrl` 保存「原始开源链接」，`auto_publish_module.py` 在上传流程屏蔽旧字段覆盖，`bind_upstream.py` 只读取 `upstreamUrl`；`openSource` 专用于「开源项目声明」并在详情页展示；Issue 模板新增独立「开源项目声明」字段；未填写时自动从源码 zip 或 APK 的 `module.json` 读取并规范化为 `{name,url,note}`，没有就省略，不沿用旧声明。
+- 修复：新增 `scripts/module-upload/open_source.py` 与 `upstreamUrl` 保存「原始开源链接」，`auto_publish_module.py` 在上传流程屏蔽旧字段覆盖，`bind_upstream.py` 只读取 `upstreamUrl`；`openSource` 专用于「开源项目声明」并在详情页展示，`upstreamUrl` 也在详情页单独展示、不隐藏在发布元数据中；Issue 模板新增独立「开源项目声明」字段；未填写时自动从源码 zip 或 APK 的 `module.json` 读取并规范化为 `{name,url,note}`，没有就省略，不沿用旧声明。
 - 回归门禁：上传解析测试必须覆盖表单声明覆盖、留空自动读取、源码/APK 无声明时不写三点；只填「原始开源链接」不得改变 `openSource`，只填「开源项目声明」不得触发上游绑定。

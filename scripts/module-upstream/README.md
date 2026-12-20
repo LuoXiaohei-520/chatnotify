@@ -15,7 +15,7 @@
 
 上传自动绑定：
 
-- 上传表单的「原始开源链接」写入 `upstreamUrl`，仅用于自动更新绑定；`bind_upstream.py` 读取 `upstreamUrl` 中的 GitHub 仓库并写入 `upstreams.json`（登记 `repo`、`adapter`、`uploader`），禁止再用 `openSource` 推断上游。
+- 上传表单的「原始开源链接」写入 `upstreamUrl`，用于绑定自动更新并在模块详情页「原始开源链接」分组展示；`bind_upstream.py` 读取 `upstreamUrl` 中的 GitHub 仓库并写入 `upstreams.json`（登记 `repo`、`adapter`、`uploader`），禁止再用 `openSource` 推断上游。
 - 「开源项目声明」写入 `openSource`，只用于模块详情页展示；上传流程由 `open_source.py` 解析，优先取表单填写，留空自动从源码/APK 的 `module.json` 读取，没有就不写，不能用「原始开源链接」替代。
 - 上传发布成功评论会明确告知上传开发者：已开启该上游的新版本与默认分支提交检测，后续适配成功先发测试版，失败会在 Issue 中 @ 上传开发者。
 
