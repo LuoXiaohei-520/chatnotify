@@ -1,0 +1,290 @@
+#!/usr/bin/env python3
+"""管理修改扩展模块信息与模块包：仅仓库所有者 GitHub 账号可以执行。"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+import requests
+
+import atomic_index as atomic
+import open_source
+import publish_module as pub
+import sync_review_index as scan
+import unlist_module as github
+
+OWNER_LOGIN = "LuoXiaohei-520"
+TITLE_RE = re.compile(r"^\[模块修改\]\s*(stable|beta):([A-Za-z0-9_-]{1,48})\s*$")
+REPOS = {
+    "stable": "LuoXiaohei520/chatnotify-modules",
+    "beta": "LuoXiaohei520/chatnotify-modules-beta",
+}
+CHANNEL_NAMES = {"stable": "正式版", "beta": "测试版"}
+CLEAR_TOKENS = {"-", "无", "清除", "清空"}
+_UPSTREAM_DIR = Path(__file__).resolve().parents[1] / "module-upstream"
+if str(_UPSTREAM_DIR) not in sys.path:
+    sys.path.insert(0, str(_UPSTREAM_DIR))
+import bind_upstream  # noqa: E402
+
+
+def select_repo(channel: str) -> None:
+    repo = REPOS[channel]
+    pub.GITEE_REPO = repo
+    pub.GITEE_BRANCH = "master"
+    pub.RAW_BASE = f"https://gitee.com/{repo}/raw/master"
+    pub.DOWNLOAD_BASE = f"https://gitee.com/{repo}/raw/master/modules"
+
+
+def section_text(body: str, heading: str) -> str:
+    return pub.clean_issue_text(pub.issue_section(body, heading))
+
+
+def is_clear(text: str) -> bool:
+    return text.strip() in CLEAR_TOKENS
+
+
+def apply_edit_fields(meta: dict[str, Any], body: str) -> list[str]:
+    changed: list[str] = []
+
+    name = section_text(body, "模块名称")
+    if name and meta.get("name") != name:
+        if len(name) > 100:
+            raise pub.PublishError("「模块名称」最多填 100 个字")
+        meta["name"] = name
+        changed.append("模块名称")
+
+    intro = section_text(body, "模块介绍")
+    if intro and (meta.get("summary") != intro or meta.get("description") != intro):
+        if len(intro) > 2000:
+            raise pub.PublishError("「模块介绍」最多填 2000 个字")
+        meta["summary"] = intro
+        meta["description"] = intro
+        changed.append("模块介绍")
+
+    author = section_text(body, "开发者")
+    if author and meta.get("author") != author:
+        if len(author) > 100:
+            raise pub.PublishError("「开发者」最多填 100 个字")
+        meta["author"] = author
+        changed.append("开发者")
+
+    links_text = section_text(body, "开发者关注链接")
+    if links_text:
+        old_links = pub.normalize_author_links(meta.get("authorLinks"))
+        new_links = pub.parse_author_links(links_text, str(meta.get("author") or ""), old_links)
+        if new_links != old_links:
+            meta["authorLinks"] = new_links
+            changed.append("开发者关注链接")
+
+    for heading, key in (
+        ("支持的系统版本", "systems"),
+        ("支持的机型", "devices"),
+        ("支持的作用域版本", "scopeVersions"),
+    ):
+        text = section_text(body, heading)
+        if not text:
+            continue
+        values: list[str] = [] if is_clear(text) else pub.parse_list(text)
+        if pub.existing_list(meta, key) != values:
+            meta[key] = values
+            changed.append(heading)
+
+    upstream_text = section_text(body, "原始开源链接")
+    if upstream_text:
+        if is_clear(upstream_text):
+            if meta.pop("upstreamUrl", None) is not None:
+                changed.append("原始开源链接")
+        else:
+            urls = [url.rstrip(".,;!?，。；！？、") for url in pub.URL_RE.findall(upstream_text)]
+            if not urls:
+                raise pub.PublishError("「原始开源链接」需要填写完整链接，并以 https:// 开头")
+            url = urls[0]
+            if not urlparse(url).netloc:
+                raise pub.PublishError("「原始开源链接」不是有效的链接")
+            if meta.get("upstreamUrl") != url:
+                meta["upstreamUrl"] = url
+                changed.append("原始开源链接")
+
+    declaration_text = section_text(body, "开源项目声明")
+    if declaration_text:
+        if is_clear(declaration_text):
+            if "openSource" in meta:
+                meta.pop("openSource", None)
+                changed.append("开源项目声明")
+        else:
+            entries = open_source.parse_open_source_text(declaration_text, strict=True)
+            if not entries:
+                raise pub.PublishError("「开源项目声明」至少需要填写一条包含完整链接的声明")
+            if meta.get("openSource") != entries:
+                meta["openSource"] = entries
+                changed.append("开源项目声明")
+
+    changelog_text = section_text(body, "更新日志")
+    if changelog_text:
+        normalized = pub.normalize_changelog(changelog_text)
+        if normalized and str(meta.get("updateLog") or "").strip() != normalized:
+            meta["updateLog"] = normalized
+            changed.append("更新日志")
+
+    return changed
+
+
+def fetch_repo_file(module_id: str) -> bytes:
+    for attempt in range(3):
+        response = requests.get(
+            f"{pub.DOWNLOAD_BASE}/{module_id}.zip",
+            params={"t": int(time.time() * 1000) + attempt},
+            headers={"Cache-Control": "no-cache", "Pragma": "no-cache"},
+            timeout=90,
+        )
+        if response.status_code == 200:
+            return response.content
+        time.sleep(2)
+    raise pub.PublishError("读取当前模块包失败，请稍后重试")
+
+
+def main() -> int:
+    try:
+        issue = pub.load_issue_context()
+        title = str(os.environ.get("ISSUE_TITLE") or issue.get("title") or "").strip()
+        match = TITLE_RE.fullmatch(title)
+        if not match:
+            raise pub.PublishError("修改标题格式不正确，应为「[模块修改] 通道:模块编号」")
+        channel, module_id = match.group(1), match.group(2)
+        author = str((issue.get("user") or {}).get("login") or "").strip()
+        actor = os.environ.get("ACTOR", "").strip()
+        if author != OWNER_LOGIN or (actor and actor != OWNER_LOGIN):
+            raise pub.PublishError(
+                f"仅管理员账号 @{OWNER_LOGIN} 可以修改模块信息（当前提交账号：@{author or actor or '未知'}）"
+            )
+        if not pub.GITEE_TOKEN:
+            raise pub.PublishError("服务端未配置 GITEE_TOKEN，无法修改模块")
+        body = str(issue.get("body") or os.environ.get("ISSUE_BODY", ""))
+        select_repo(channel)
+        index, _ = atomic.read_live_index(pub)
+        current = next(
+            (item for item in index.get("modules", []) if isinstance(item, dict) and item.get("id") == module_id),
+            None,
+        )
+        if current is None:
+            raise pub.PublishError(f"{CHANNEL_NAMES[channel]}仓库中没有模块 {module_id}")
+        old_zip = fetch_repo_file(module_id)
+        expected_md5 = str(current.get("md5") or "").strip().lower()
+        if expected_md5 and hashlib.md5(old_zip).hexdigest() != expected_md5:
+            raise pub.PublishError("线上模块包摘要与索引不一致，请稍后重试")
+        meta, dex = pub.load_package(old_zip)
+        if meta.get("id") != module_id:
+            raise pub.PublishError("模块包内的 id 与修改目标不一致")
+        existing_code = current.get("versionCode")
+        replaced = False
+        urls = pub.extract_attachment_urls(body)
+        if urls:
+            uploaded = None
+            last_error = "上传内容不是有效的 APK 或模块包"
+            for url in urls:
+                try:
+                    candidate = pub.download_attachment(url, os.environ.get("GITHUB_TOKEN", ""))
+                    uploaded = pub.parse_upload(candidate)
+                    break
+                except pub.PublishError as exc:
+                    last_error = str(exc)
+            if uploaded is None:
+                raise pub.PublishError(last_error)
+            new_meta, new_dex = uploaded
+            if new_meta.get("id") != module_id:
+                raise pub.PublishError(
+                    f"替换模块包的 id（{new_meta.get('id')}）与当前模块 {module_id} 不一致"
+                )
+            new_code = new_meta.get("versionCode")
+            if isinstance(existing_code, int) and isinstance(new_code, int) and new_code <= existing_code:
+                raise pub.PublishError(
+                    f"替换模块包时 versionCode 必须高于当前版本（当前 {existing_code}，上传 {new_code}）"
+                )
+            meta, dex = new_meta, new_dex
+            if "uploader" in current and "uploader" not in meta:
+                meta["uploader"] = current["uploader"]
+            replaced = True
+            if os.environ.get("ISSUE_AUTHOR"):
+                meta["uploader"] = os.environ["ISSUE_AUTHOR"]
+        changed = apply_edit_fields(meta, body)
+        if not changed and not replaced:
+            raise pub.PublishError("没有填写需要修改的模块信息，也没有上传新的模块包")
+        pub.validate_meta(meta)
+        canonical = pub.build_canonical_package(meta, dex)
+        if len(canonical) > pub.MAX_MODULE_BYTES:
+            raise pub.PublishError("生成的模块包超过 20MB 上限")
+        security_summary = ""
+        if replaced:
+            security = scan.local_security_scan(scan.collect_scan_text(canonical))
+            vt = scan.virustotal_scan(canonical)
+            if str(vt.get("summary") or "").startswith("发现风险"):
+                engines = "、".join(vt.get("engines") or [])
+                raise pub.PublishError(
+                    "检测到恶意代码，已自动驳回：" + str(vt.get("summary")) + (f"（{engines}）" if engines else "")
+                )
+            security_summary = str(security.get("summary") or "")
+
+        message = f"修改扩展模块 {module_id} 信息"
+        pub.put_file(f"modules/{module_id}.zip", canonical, message)
+        clean_meta = pub.public_meta(meta)
+        source_meta_path = f"source/{module_id}/module.json"
+        if pub.get_file_sha(source_meta_path):
+            pub.put_file(source_meta_path, (json.dumps(clean_meta, ensure_ascii=False, indent=2) + "\n").encode("utf-8"), message)
+            if replaced and pub.get_file_sha(f"source/{module_id}/classes.dex"):
+                pub.put_file(f"source/{module_id}/classes.dex", dex, message)
+
+        normalized_log = pub.normalize_changelog(section_text(body, "更新日志"))
+        entry = {k: v for k, v in clean_meta.items() if k not in ("size", "md5", "downloadUrl", "updateLog")}
+        entry["updateLog"] = normalized_log or str(meta.get("updateLog") or current.get("updateLog") or "")
+        entry["size"] = len(canonical)
+        entry["md5"] = hashlib.md5(canonical).hexdigest()
+        entry["downloadUrl"] = f"{pub.DOWNLOAD_BASE}/{module_id}.zip"
+        atomic.replace_module_entry(pub, module_id, entry, message)
+        pub.verify_online(module_id, int(meta["versionCode"]), canonical)
+
+        upstream_changed = "原始开源链接" in changed
+        upstream_result = bind_upstream.bind_upstream(meta, author) if upstream_changed else {}
+        changed_text = "、".join(changed + (["模块包"] if replaced else [])) or "无"
+        lines = [
+            "## 模块信息修改成功",
+            "",
+            f"- 模块：{meta.get('name')}（`{module_id}`）",
+            f"- 通道：{CHANNEL_NAMES[channel]}",
+            f"- 版本：{meta.get('version')}（{meta.get('versionCode')}）",
+            f"- 修改内容：{changed_text}",
+            f"- 大小：{len(canonical)} 字节",
+            f"- MD5：`{hashlib.md5(canonical).hexdigest()}`",
+        ]
+        if replaced:
+            lines.append(f"- 恶意代码检测：{security_summary or '已完成'}")
+        if upstream_changed:
+            if upstream_result.get("bound"):
+                lines.append(f"- 已更新原始开源链接并绑定上游：{upstream_result.get('url')}")
+            else:
+                lines.append(f"- 已更新原始开源链接（未绑定自动更新：{upstream_result.get('reason', '非 GitHub 仓库')}）")
+        lines.extend(["", "已回读线上索引和模块包校验通过，回到「对话通知 → 扩展模块」下拉刷新即可看到。"])
+        github.github_comment("\n".join(lines))
+        github.github_close("completed")
+        print(json.dumps({"edited": module_id, "channel": channel, "changed": changed, "replaced": replaced}, ensure_ascii=False))
+        return 0
+    except pub.PublishError as exc:
+        github.github_comment(f"## 模块信息修改失败\n\n{exc}\n\n修正后可编辑本 Issue 重新触发。")
+        print(f"edit failed: {exc}", file=sys.stderr)
+        return 1
+    except Exception as exc:  # noqa: BLE001 - workflow must report a clean status to the issue
+        github.github_comment(f"## 模块信息修改失败\n\n处理修改时出现异常：{exc}")
+        print(f"edit failed: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
