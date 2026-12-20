@@ -3,14 +3,11 @@
 
 from __future__ import annotations
 
-import base64
 import hashlib
-import json
 import os
 import re
 import sys
 import time
-from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import requests
@@ -133,38 +130,10 @@ def can_publish(beta_entry: dict[str, Any]) -> bool:
     return bool(uploader) and ACTOR == uploader and ISSUE_AUTHOR == uploader
 
 
-def fetch_live_index() -> dict[str, Any]:
-    response = pub.gitee_request("GET", "contents/modules.json", params={"ref": pub.GITEE_BRANCH})
-    if response.status_code != 200:
-        raise pub.publish_api_error("读取模块仓库索引", response)
-    data = response.json()
-    content = data.get("content") if isinstance(data, dict) else None
-    if not content:
-        raise pub.PublishError("模块仓库索引内容为空")
-    try:
-        index = json.loads(base64.b64decode(content).decode("utf-8"))
-    except (ValueError, UnicodeDecodeError) as exc:
-        raise pub.PublishError("模块仓库索引不是有效 JSON") from exc
-    if not isinstance(index, dict) or not isinstance(index.get("modules"), list):
-        raise pub.PublishError("模块仓库索引结构无效")
-    return index
-
-
 def remove_beta_module(module_id: str) -> None:
     select_repo(BETA_REPO, BETA_BRANCH, BETA_RAW_BASE)
-    index = fetch_live_index()
-    modules = index.get("modules") if isinstance(index.get("modules"), list) else []
-    target = next((item for item in modules if isinstance(item, dict) and item.get("id") == module_id), None)
     message = f"模块转正后从测试版移除 {module_id}"
-    if target is not None:
-        modules.remove(target)
-        index["modules"] = modules
-        index["updatedAt"] = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
-        pub.put_file(
-            "modules.json",
-            (json.dumps(index, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
-            message,
-        )
+    target = pub.remove_module_entry(module_id, message)
     paths = [f"modules/{module_id}.zip", f"source/{module_id}/module.json", f"source/{module_id}/classes.dex"]
     preview = str(target.get("preview") or "") if isinstance(target, dict) else ""
     preview_match = re.search(r"/raw/master/(images/[^?\s]+)", preview)
@@ -188,7 +157,7 @@ def promote(module_id: str, beta_entry: dict[str, Any] | None = None) -> dict[st
 
     select_repo(STABLE_REPO, STABLE_BRANCH, STABLE_RAW_BASE)
 
-    stable_index = pub.fetch_index()
+    stable_index, _ = pub.read_live_index()
     existing = next(
         (item for item in stable_index["modules"] if isinstance(item, dict) and item.get("id") == module_id),
         None,
