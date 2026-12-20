@@ -84,7 +84,6 @@ body:
     attributes:
       label: "开源项目声明"
       description: "模块内用到的其他开源项目，每行一条「名称 | 链接 | 备注」；清空可移除"
-      value: ""
     validations:
       required: false
   - type: textarea
