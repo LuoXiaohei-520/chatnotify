@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -20,6 +21,13 @@ common.verify_package(
         b"Lcom/joelau/notifyisland/NativeHeadsUpGuard;",
         b"notify island source ready",
         b"notify island host hook ready",
+        b"continuing without final guard",
     ],
     ["notify_enabled", "notify_click_small_window"],
 )
+
+import publish_module as pub  # noqa: E402
+
+_meta, _dex = pub.load_package(Path(os.environ["OUTPUT_ZIP"]).read_bytes())
+if b"aborting SystemUI bridge" in _dex:
+    raise RuntimeError("原生弹窗最终防线失败仍会中止 SystemUI 桥接")

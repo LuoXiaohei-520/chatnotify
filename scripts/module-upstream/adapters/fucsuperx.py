@@ -25,6 +25,13 @@ def main() -> int:
         api = snapshot / "api"
         if not api.is_dir():
             common.copy_plugin_api(api)
+        api_context = api / "com/liquidglass/chatnotify/plugin/PluginContext.java"
+        if not api_context.is_file() or "boolean deoptimize(" not in api_context.read_text(encoding="utf-8"):
+            raise RuntimeError("FucSuperX 适配接口缺少 PluginContext.deoptimize，需同步宿主接口与快照 api/")
+        bridge = snapshot / "src/io/github/luze0y/fucsuperx/xp/XposedModule.java"
+        bridge_text = bridge.read_text(encoding="utf-8") if bridge.is_file() else ""
+        if "ctx.deoptimize(" not in bridge_text:
+            raise RuntimeError("FucSuperX 适配桥接仍是空 deoptimize 实现，必须转发到 PluginContext.deoptimize")
         meta = common.write_meta(common.base_meta(), version, f"1. 同步上游 FucSuperX {version}。")
         sources = [snapshot / "src"]
         if (snapshot / "stubs").is_dir():

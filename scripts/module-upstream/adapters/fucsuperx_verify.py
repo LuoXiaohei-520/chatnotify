@@ -21,5 +21,7 @@ common.verify_package(
         b"Lio/github/luze0y/fucsuperx/NcHeader;",
         b"Lio/github/luze0y/fucsuperx/SystemUiDex;",
         b"fucsuperx_scan_systemui.properties",
+        b"BG_CALLER_DEOPT",
+        b"deoptimize unavailable",
     ],
 )

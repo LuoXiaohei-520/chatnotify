@@ -56,6 +56,27 @@ def fetch_release_source(root: Path) -> Path | None:
     return None
 
 
+
+FATAL_GUARD = (
+    '        try{NativeHeadsUpGuard.install(module,cl,this::suppressNativeHeadsUp);}\n'
+    '        catch(Throwable t){module.error("Native heads-up final guard unavailable; aborting SystemUI bridge",t);throw new IllegalStateException("Native heads-up final guard unavailable",t);}\n'
+)
+SAFE_GUARD = (
+    '        // ChatNotify adapter: optional final guard must never abort the SystemUI notification bridge.\n'
+    '        try{NativeHeadsUpGuard.install(module,cl,this::suppressNativeHeadsUp);}\n'
+    '        catch(Throwable t){module.error("Native heads-up final guard unavailable; continuing without final guard",t);}\n'
+)
+
+
+def patch_fatal_guard(text: str) -> str:
+    """上游可选最终防线安装失败不能中止 SystemUI 桥接，否则整个通知上岛会完全失效。"""
+    if SAFE_GUARD in text or "continuing without final guard" in text:
+        return text
+    if FATAL_GUARD in text:
+        return text.replace(FATAL_GUARD, SAFE_GUARD, 1)
+    raise RuntimeError("上游 SourceBridge 的原生弹窗最终防线逻辑已变化，请先核对并保留非致命降级")
+
+
 def main() -> int:
     tag = os.environ.get("UPSTREAM_TAG", "").strip()
     version = common.clean_version(tag)
@@ -76,6 +97,8 @@ def main() -> int:
                 continue
             text = path.read_text(encoding="utf-8")
             text = re.sub(r"\bModuleMain\b", "HostModule", text)
+            if path.name == "SourceBridge.java":
+                text = patch_fatal_guard(text)
             (src / path.name).write_text(text, encoding="utf-8")
         helpers = work / "helpers"
         helpers.mkdir(parents=True)
