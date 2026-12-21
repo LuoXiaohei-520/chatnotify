@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+import blocklist
 import compatibility_meta as compat
 import atomic_index as atomic
 import open_source
@@ -146,7 +147,8 @@ def main() -> int:
         security = scan.local_security_scan("\n".join(scan_parts))
         vt = scan.virustotal_scan(canonical)
         reasons: list[str] = []
-        if str(vt.get("summary") or "").startswith("发现风险"):
+        vt_risk = str(vt.get("summary") or "").startswith("发现风险")
+        if vt_risk:
             engines = "、".join(vt.get("engines") or [])
             reasons.append(
                 "检测到恶意代码：" + str(vt.get("summary")) + (f"（{engines}）" if engines else "")
@@ -154,6 +156,8 @@ def main() -> int:
         for reason in security.get("rejectReasons") or []:
             if reason not in reasons:
                 reasons.append(str(reason))
+        # 只有真正命中恶意代码/格机破坏性代码才计入永久拉黑次数；单纯敏感权限仍只驳回。
+        _STATE["malicious"] = vt_risk or bool(security.get("destructive"))
         if reasons:
             raise base.ModuleRejected(str(meta.get("id") or ""), "beta", "；".join(reasons))
         _STATE["security"] = security
@@ -167,6 +171,64 @@ def main() -> int:
         return result
 
     base.publish = publish_with_scan
+
+    original_load_issue_context = base.load_issue_context
+
+    def load_issue_context_with_blocklist() -> dict[str, Any]:
+        issue_context = original_load_issue_context()
+        author = str((issue_context.get("user") or {}).get("login") or os.environ.get("ISSUE_AUTHOR", "")).strip()
+        if author:
+            os.environ["ISSUE_AUTHOR"] = author
+        try:
+            blocked = blocklist.is_blocked(author) if author else None
+        except blocklist.BlocklistError as exc:
+            raise base.PublishError(str(exc)) from exc
+        if blocked:
+            base.ensure_label(blocklist.BLOCK_LABEL, "000000", "恶意上传累计两次，永久禁止上传扩展模块")
+            base.remove_label(base.APPROVAL_LABEL)
+            base.github_post_review(blocklist.format_blocked_upload(author, blocked))
+            base.github_close_issue("not_planned")
+            print(json.dumps({"blocked": True, "author": author, "reason": blocked.get("reason", "")}, ensure_ascii=False))
+            raise SystemExit(0)
+        return issue_context
+
+    base.load_issue_context = load_issue_context_with_blocklist
+
+    original_handle_rejected = base.handle_module_rejected
+
+    def handle_rejected_with_blocklist(
+        module_id: str,
+        channel: str,
+        reason: str,
+        *,
+        automatic: bool = True,
+    ) -> dict[str, Any]:
+        if not automatic:
+            return original_handle_rejected(module_id, channel, reason, automatic=False)
+        base.ensure_label(base.REJECT_LABEL, "CF222E", "驳回的上传模块")
+        base.remove_label(base.APPROVAL_LABEL)
+        cleanup = base.cleanup_rejected_files(module_id, channel, reason)
+        note = ""
+        if _STATE.get("malicious"):
+            author = os.environ.get("ISSUE_AUTHOR", "").strip().lstrip("@")
+            outcome = blocklist.record_malicious(
+                author,
+                os.environ.get("ISSUE_NUMBER", "").strip(),
+                module_id,
+                reason,
+            )
+            if outcome.get("blocked"):
+                base.ensure_label(blocklist.BLOCK_LABEL, "000000", "恶意上传累计两次，永久禁止上传扩展模块")
+            note = blocklist.format_violation_note(author, outcome)
+        body = base.format_rejected(reason, cleanup, automatic=True)
+        if note:
+            body += f"\n\n### 账号恶意上传记录\n\n- {note}"
+        base.github_post_review(body)
+        base.github_close_issue("not_planned")
+        return cleanup
+
+    base.handle_module_rejected = handle_rejected_with_blocklist
+
     original_parse_upload = base.parse_upload
 
     def parse_upload_capture(raw_bytes: bytes) -> tuple[dict[str, Any], bytes]:
