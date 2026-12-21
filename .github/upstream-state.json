@@ -1,6 +1,6 @@
 {
   "fucsuperx": {
-    "checkedAt": 1797816961,
+    "checkedAt": 1797838320,
     "headDate": "2026-12-19T13:35:53Z",
     "headMessage": "发布 4.3.2：适配 17.0.9.51 实况通知白名单并提升 Hook 健壮性",
     "headSha": "ecb1fa24ce142a2ea9c6f186474ac1441b6f1651",
@@ -9,7 +9,7 @@
     "syncedTag": "v4.3.2"
   },
   "iqoo-fan-rpm": {
-    "checkedAt": 1797816963,
+    "checkedAt": 1797838322,
     "headDate": "2026-12-13T05:52:19Z",
     "headMessage": "更新 LICENSE",
     "headSha": "c04d46dc0773477e111e6fb98be6c47b8ee879c0",
@@ -18,7 +18,7 @@
     "syncedTag": "v1.2.6"
   },
   "origin-atomiclyric": {
-    "checkedAt": 1797816962,
+    "checkedAt": 1797838321,
     "headDate": "2026-12-09T10:30:50Z",
     "headMessage": "feat: ship the full GPL-3.0 text inside the app",
     "headSha": "05821046ec03e31c69e152e4d92f50cda8457567",
@@ -28,7 +28,7 @@
   },
   "origin-notify-island": {
     "betaVersionCode": 20010,
-    "checkedAt": 1797816962,
+    "checkedAt": 1797838322,
     "headDate": "2026-11-29T09:50:32Z",
     "headMessage": "Update README with additional update information",
     "headSha": "23f4091461ea6e9a934546d70886b12b50532ed2",
@@ -37,7 +37,7 @@
     "syncedTag": "2.0.10"
   },
   "originmodifier": {
-    "checkedAt": 1797816961,
+    "checkedAt": 1797838321,
     "headDate": "2026-12-17T03:19:44Z",
     "headMessage": "Release OriginModifier 0.4.22",
     "headSha": "844fd06eef2a947789eacca2f4e0d4881c518ab6",
