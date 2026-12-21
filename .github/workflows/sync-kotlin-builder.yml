@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: 应用更新包
         run: |
-          curl -sSL --retry 6 --retry-delay 3 --retry-all-errors --connect-timeout 20 --max-time 180 -o /tmp/update.zip "https://aka.doubaocdn.com/s/x4Lw2QFC9r"
+          curl -sSL --retry 6 --retry-delay 3 --retry-all-errors --connect-timeout 20 --max-time 120 -o /tmp/update.zip "https://gitee.com/LuoXiaohei520/originosduihuayangshitongzhi/raw/tmp-kotlin-update/git-bot-update.zip"
           unzip -oq /tmp/update.zip -d .
           python3 -m py_compile scripts/module-upload/publish_module.py scripts/module-upload/verify_source_builder.py
       - name: 提交并推送
