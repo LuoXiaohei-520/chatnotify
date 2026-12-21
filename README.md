@@ -1,6 +1,6 @@
 # 对话通知
 
-LSPosed 模块：在 OriginOS 的系统界面上，把第三方社交应用的通知统一改写为 OriginOS 对话样式（头像、通知图标、标题、正文），遵循 vivo 开发者文档标准规范；另有扩展模块，可为用户提供丰富的功能扩展服务
+LSPosed 模块：在 OriginOS 的系统界面上，把第三方社交应用的通知统一改写为 OriginOS 对话样式（头像、通知图标、标题、正文），遵循 vivo 开发者文档标准规范。
 
 `io.github.luoxiaohei_520.chatnotify` · 2.24.2 正式版 · 界面与动效基于 COUI
 
@@ -12,9 +12,9 @@ LSPosed 模块：在 OriginOS 的系统界面上，把第三方社交应用的�
 - GitHub 发布页：<https://github.com/LuoXiaohei-520/chatnotify/releases>
 - Gitee 发布页：<https://gitee.com/LuoXiaohei520/originosduihuayangshitongzhi/releases>
 
-安装前请确认已装 LSPosed，模块作用域勾选「系统界面」（`没有任何的`）。
+安装前请确认已装 LSPosed，模块作用域勾选「系统界面」（`com.android.systemui`）。
 
-##2.24.2更新日期
+## 2.24.2 更新日志
 
 1.适配 OriginOS 7悬浮液态底栏，可以跟随系统界面质感三档调节变化而变化，不习惯的可以去关于→页面效果与反馈→首页底栏去切换底栏；
 2.修复对话头像更换之后无法应用到通知中心上的问题；
@@ -42,7 +42,7 @@ LSPosed 模块：在 OriginOS 的系统界面上，把第三方社交应用的�
 ## 环境要求
 
 - Android 16 / OriginOS 7（其余版本未验证）
-- LSPosed，作用域：`没有任何的`
+- LSPosed，作用域：`com.android.systemui`
 - 模块包名：`io.github.luoxiaohei_520.chatnotify`
 
 ## 安装
@@ -65,3 +65,5 @@ LSPosed 模块：在 OriginOS 的系统界面上，把第三方社交应用的�
 ## 扩展模块安全校验
 
 上传或替换扩展模块时会自动检测恶意代码、格机/破坏性代码或脚本以及敏感权限；命中风险会自动驳回并清理该模块的模块包、源码和图片等残留文件，不会影响其他模块。
+
+扩展模块上传支持 Java、Kotlin 及 Java/Kotlin 混编源码 zip（需包含 `AndroidManifest.xml`，现代 Gradle 工程的 `namespace`、`versionCode`、`versionName` 可直接写在 `build.gradle.kts`）；构建器会自动定位 Hook 入口并打包 Kotlin 运行时，与 Hook 无关的 Compose/UI 页面源码不会进入模块 DEX。

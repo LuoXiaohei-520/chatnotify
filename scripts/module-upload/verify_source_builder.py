@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""源码发布构建器回归校验：Kotlin Xposed、Kotlin 原生插件与 Java Xposed。"""
+
+from __future__ import annotations
+
+import io
+import zipfile
+
+import publish_module as pm
+
+
+def make_zip(files: dict[str, str]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, content in files.items():
+            archive.writestr(name, content)
+    return buffer.getvalue()
+
+
+def manifest(extra_manifest: str = "") -> str:
+    return f'''<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" {extra_manifest}>
+    <application android:label="@string/app_name">
+        <meta-data android:name="xposeddescription" android:value="@string/xposed_description" />
+        <meta-data android:name="xposedscope" android:resource="@array/xposed_scope" />
+    </application>
+</manifest>
+'''
+
+
+RESOURCES = {
+    "app/src/main/res/values/strings.xml": """<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Kotlin 测试</string>
+    <string name="xposed_description">Kotlin 入口测试</string>
+    <string-array name="xposed_scope"><item>android</item></string-array>
+</resources>
+""",
+}
+
+
+def check_xposed_kotlin() -> None:
+    files = {
+        "Demo/app/src/main/AndroidManifest.xml": manifest(),
+        "Demo/app/build.gradle.kts": '''android {
+    namespace = "com.example.kotlinhook"
+    defaultConfig {
+        versionCode = 12
+        versionName = "2.3.4"
+    }
+}
+''',
+        "Demo/app/src/main/assets/xposed_init": "com.example.kotlinhook.DemoHook\n",
+        "Demo/app/src/main/java/com/example/kotlinhook/DemoHook.kt": '''package com.example.kotlinhook
+
+import de.robv.android.xposed.IXposedHookLoadPackage
+import de.robv.android.xposed.XC_MethodHook
+import de.robv.android.xposed.XposedBridge
+import de.robv.android.xposed.XposedHelpers
+import de.robv.android.xposed.callbacks.XC_LoadPackage
+
+class DemoHook : IXposedHookLoadPackage {
+    override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
+        val loader = lpparam.classLoader ?: return
+        val clazz = XposedHelpers.findClass("android.app.Activity", loader)
+        val method = XposedHelpers.findMethodExact(clazz, "onResume", *arrayOf<Class<*>>())
+        XposedBridge.hookMethod(method, object : XC_MethodHook() {
+            override fun afterHookedMethod(param: MethodHookParam) {
+                val name = XposedHelpers.callMethod(param.thisObject, "getPackageName")
+                if (name == BuildConfig.APPLICATION_ID) return
+            }
+        })
+    }
+}
+''',
+        "Demo/app/src/main/java/com/example/kotlinhook/ui/DemoActivity.kt": '''package com.example.kotlinhook.ui
+
+import androidx.activity.ComponentActivity
+
+class DemoActivity : ComponentActivity()
+''',
+        **RESOURCES,
+    }
+    meta, dex = pm.build_source_package(make_zip(files))
+    assert meta["id"] == "com-example-kotlinhook", meta
+    assert meta["name"] == "Kotlin 测试", meta
+    assert meta["version"] == "2.3.4" and meta["versionCode"] == 12, meta
+    assert meta["scope"] == ["android"], meta
+    assert meta["entry"] == "com.chatnotify.compat.XposedPluginAdapter", meta
+    assert b"DemoHook" in dex and b"XposedPluginAdapter" in dex
+    assert b"kotlin/jvm/internal/Intrinsics" in dex, "Kotlin 运行时未打包进 DEX"
+
+
+def check_native_kotlin() -> None:
+    files = {
+        "app/src/main/AndroidManifest.xml": manifest('package="com.example.kotbase"'),
+        "app/src/main/java/com/example/kotbase/KotlinPlugin.kt": '''package com.example.kotbase
+
+import com.liquidglass.chatnotify.plugin.ChatNotifyPlugin
+import com.liquidglass.chatnotify.plugin.PluginContext
+
+class KotlinPlugin : ChatNotifyPlugin {
+    override fun onPackageReady(context: PluginContext) {
+        val id = context.moduleId()
+        if (id.isEmpty()) return
+    }
+}
+''',
+        "app/src/main/java/com/example/kotbase/ui/SettingsActivity.kt": '''package com.example.kotbase.ui
+
+import androidx.compose.runtime.Composable
+
+@Composable
+fun SettingsScreen() { androidx.compose.material3.Text("settings") }
+''',
+        **RESOURCES,
+    }
+    meta, dex = pm.build_source_package(make_zip(files))
+    assert meta["id"] == "com-example-kotbase", meta
+    assert meta["entry"].endswith("KotlinPlugin"), meta
+    assert b"KotlinPlugin" in dex and b"kotlin/jvm/internal/Intrinsics" in dex
+
+
+def check_java_xposed() -> None:
+    files = {
+        "app/src/main/AndroidManifest.xml": """<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.javahook"
+    android:versionCode="3"
+    android:versionName="1.0.2">
+    <application android:label="@string/app_name" />
+</manifest>
+""",
+        "app/src/main/assets/xposed_init": "com.example.javahook.JavaHook\n",
+        "app/src/main/java/com/example/javahook/JavaHook.java": '''package com.example.javahook;
+
+import de.robv.android.xposed.IXposedHookLoadPackage;
+import de.robv.android.xposed.callbacks.XC_LoadPackage;
+
+public class JavaHook implements IXposedHookLoadPackage {
+    @Override
+    public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
+    }
+}
+''',
+        **RESOURCES,
+    }
+    meta, dex = pm.build_source_package(make_zip(files))
+    assert meta["id"] == "com-example-javahook", meta
+    assert meta["version"] == "1.0.2" and meta["versionCode"] == 3, meta
+    assert b"JavaHook" in dex and b"XposedPluginAdapter" in dex
+
+
+if __name__ == "__main__":
+    check_xposed_kotlin()
+    check_native_kotlin()
+    check_java_xposed()
+    print("源码构建器校验通过：Kotlin Xposed、Kotlin 原生插件、Java Xposed")

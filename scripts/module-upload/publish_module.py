@@ -627,6 +627,10 @@ def find_build_tool(name: str, purpose: str) -> str:
         java_home = os.environ.get("JAVA_HOME", "").strip()
         if java_home:
             candidates.append(Path(java_home) / "bin" / "javac")
+    elif name == "kotlinc":
+        kotlin_home = os.environ.get("KOTLIN_HOME", "").strip()
+        if kotlin_home:
+            candidates.append(Path(kotlin_home) / "bin" / "kotlinc")
     for root in android_sdk_roots():
         candidates.extend(sorted(root.glob(f"build-tools/*/{name}"), key=version_key, reverse=True))
     which = shutil.which(name)
@@ -699,7 +703,33 @@ def read_resource_values(archive: zipfile.ZipFile, names: list[str]) -> tuple[di
     return strings, arrays
 
 
-def read_source_metadata(archive: zipfile.ZipFile, names: list[str], java_sources: dict[str, str]) -> dict[str, Any]:
+def read_gradle_module_metadata(archive: zipfile.ZipFile, names: list[str]) -> dict[str, Any]:
+    metadata: dict[str, Any] = {}
+    files = sorted(
+        (name for name in names if name.endswith(("build.gradle.kts", "build.gradle"))),
+        key=lambda name: (name.count("/"), name),
+    )
+    for name in files:
+        try:
+            text = archive.read(name).decode("utf-8", "replace")
+        except KeyError:
+            continue
+        patterns = {
+            "namespace": r"\bnamespace\s*(?:=|\s)\s*[\"']([A-Za-z0-9_.]+)[\"']",
+            "applicationId": r"\bapplicationId\s*(?:=|\s)\s*[\"']([A-Za-z0-9_.]+)[\"']",
+            "versionName": r"\bversionName\s*(?:=|\s)\s*[\"']([^\"']+)[\"']",
+            "versionCode": r"\bversionCode\s*(?:=|\s)\s*(\d+)",
+        }
+        for key, pattern in patterns.items():
+            if metadata.get(key):
+                continue
+            match = re.search(pattern, text)
+            if match:
+                metadata[key] = match.group(1)
+    return metadata
+
+
+def read_source_metadata(archive: zipfile.ZipFile, names: list[str], sources: dict[str, str]) -> dict[str, Any]:
     manifests = [name for name in names if name == "AndroidManifest.xml" or name.endswith("/AndroidManifest.xml")]
     if not manifests:
         raise PublishError("源码包里缺少 AndroidManifest.xml")
@@ -709,6 +739,7 @@ def read_source_metadata(archive: zipfile.ZipFile, names: list[str], java_source
     except ET.ParseError as exc:
         raise PublishError(f"源码包的 AndroidManifest.xml 解析失败：{exc}") from exc
     strings, arrays = read_resource_values(archive, names)
+    gradle_meta = read_gradle_module_metadata(archive, names)
     android_ns = "{http://schemas.android.com/apk/res/android}"
 
     def attr(element: ET.Element, key: str) -> str:
@@ -721,9 +752,13 @@ def read_source_metadata(archive: zipfile.ZipFile, names: list[str], java_source
             return "、".join(arrays.get(value[len("@array/"):], []))
         return value
 
-    package = root.attrib.get("package", "").strip()
-    version_code_text = attr(root, "versionCode")
-    version_name = attr(root, "versionName") or "1.0.0"
+    package = (
+        root.attrib.get("package", "").strip()
+        or str(gradle_meta.get("namespace") or "").strip()
+        or str(gradle_meta.get("applicationId") or "").strip()
+    )
+    version_code_text = attr(root, "versionCode") or str(gradle_meta.get("versionCode") or "")
+    version_name = attr(root, "versionName") or str(gradle_meta.get("versionName") or "1.0.0")
     permissions: list[str] = []
     for child in root:
         if xml_local_name(child.tag) in ("uses-permission", "uses-permission-sdk-23"):
@@ -743,6 +778,8 @@ def read_source_metadata(archive: zipfile.ZipFile, names: list[str], java_source
             meta_name = attr(child, "name")
             if meta_name:
                 meta_values[meta_name] = (attr(child, "value"), attr(child, "resource"))
+    if not label:
+        label = strings.get("app_name", "")
     if not label and "xposeddescription" in meta_values:
         label = resolve(meta_values["xposeddescription"][0])
     if "xposeddescription" in meta_values:
@@ -769,11 +806,15 @@ def read_source_metadata(archive: zipfile.ZipFile, names: list[str], java_source
                 xposed_entry = value
                 break
     if not xposed_entry:
-        for text in java_sources.values():
-            match = re.search(r"\bclass\s+(\w+)[^{]*\bimplements\b[^{]*\bIXposedHookLoadPackage\b", text)
+        for text in sources.values():
+            match = re.search(
+                r"\b(?:class|object)\s+(\w+)[^{;]*?(?:\bimplements\b|:)[^{]*?\bIXposedHookLoadPackage\b",
+                text,
+                re.S,
+            )
             if not match:
                 continue
-            pkg = re.search(r"^\s*package\s+([\w.]+)\s*;", text, re.M)
+            pkg = re.search(r"^\s*package\s+([\w.]+)\s*;?", text, re.M)
             xposed_entry = (pkg.group(1) + "." if pkg else "") + match.group(1)
             break
     try:
@@ -782,6 +823,7 @@ def read_source_metadata(archive: zipfile.ZipFile, names: list[str], java_source
         version_code = 1
     return {
         "package": package,
+        "namespace": str(gradle_meta.get("namespace") or package).strip(),
         "version": version_name,
         "versionCode": max(version_code, 1),
         "label": label,
@@ -909,6 +951,20 @@ public abstract class XC_MethodHook {
         afterHookedMethod(param);
     }
 
+    public static final class Unhook {
+        private final Member member;
+        private final XC_MethodHook callback;
+
+        public Unhook(Member member, XC_MethodHook callback) {
+            this.member = member;
+            this.callback = callback;
+        }
+
+        public Member getHookedMethod() { return member; }
+        public XC_MethodHook getCallback() { return callback; }
+        public void unhook() {}
+    }
+
     public static final class MethodHookParam {
         public Object thisObject;
         public Object[] args;
@@ -973,6 +1029,12 @@ public final class XC_LoadPackage {
 XPOSED_BRIDGE_JAVA = r'''package de.robv.android.xposed;
 
 import android.util.Log;
+import com.chatnotify.compat.CompatRuntime;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Member;
+import java.lang.reflect.Method;
+import java.util.HashSet;
+import java.util.Set;
 
 public final class XposedBridge {
     private static final String TAG = "ChatNotifyXposedCompat";
@@ -985,6 +1047,36 @@ public final class XposedBridge {
         Log.e(TAG, "hook error", throwable);
     }
 
+    public static XC_MethodHook.Unhook hookMethod(Member member, XC_MethodHook callback) {
+        if (member == null) throw new NullPointerException("member is null");
+        if (callback == null) throw new NullPointerException("callback is null");
+        CompatRuntime.hook(member, callback);
+        return new XC_MethodHook.Unhook(member, callback);
+    }
+
+    public static Set<XC_MethodHook.Unhook> hookAllMethods(
+            Class<?> hookClass, String methodName, XC_MethodHook callback) {
+        Set<XC_MethodHook.Unhook> result = new HashSet<>();
+        if (hookClass == null || methodName == null || callback == null) return result;
+        for (Method method : hookClass.getDeclaredMethods()) {
+            if (!method.getName().equals(methodName)) continue;
+            method.setAccessible(true);
+            result.add(hookMethod(method, callback));
+        }
+        return result;
+    }
+
+    public static Set<XC_MethodHook.Unhook> hookAllConstructors(
+            Class<?> hookClass, XC_MethodHook callback) {
+        Set<XC_MethodHook.Unhook> result = new HashSet<>();
+        if (hookClass == null || callback == null) return result;
+        for (Constructor<?> constructor : hookClass.getDeclaredConstructors()) {
+            constructor.setAccessible(true);
+            result.add(hookMethod(constructor, callback));
+        }
+        return result;
+    }
+
     private XposedBridge() {}
 }
 '''
@@ -993,6 +1085,8 @@ XPOSED_HELPERS_JAVA = r'''package de.robv.android.xposed;
 
 import com.chatnotify.compat.CompatRuntime;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -1010,6 +1104,14 @@ public final class XposedHelpers {
             } catch (Throwable missing) {
                 throw new NoClassDefFoundError(className);
             }
+        }
+    }
+
+    public static Class<?> findClassIfExists(String className, ClassLoader loader) {
+        try {
+            return findClass(className, loader);
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 
@@ -1042,6 +1144,257 @@ public final class XposedHelpers {
         return Collections.emptySet();
     }
 
+    public static Method findMethodExact(
+            String className, ClassLoader classLoader, String methodName, Object... parameterTypes) {
+        return findMethodExact(findClass(className, classLoader), methodName, parameterTypes);
+    }
+
+    public static Method findMethodExactIfExists(
+            String className, ClassLoader classLoader, String methodName, Object... parameterTypes) {
+        try {
+            return findMethodExact(className, classLoader, methodName, parameterTypes);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    public static Method findMethodExact(
+            Class<?> clazz, String methodName, Class<?>... parameterTypes) {
+        Method method = findMethod(clazz, methodName, parameterTypes);
+        if (method == null) throw new NoSuchMethodError(clazz.getName() + "#" + methodName);
+        return method;
+    }
+
+    public static Method findMethodExact(
+            Class<?> clazz, String methodName, Object... parameterTypes) {
+        Method method = findMethod(clazz, methodName, parameterTypes(parameterTypes));
+        if (method == null) throw new NoSuchMethodError(clazz.getName() + "#" + methodName);
+        return method;
+    }
+
+    public static Method findMethodExactIfExists(
+            Class<?> clazz, String methodName, Object... parameterTypes) {
+        try {
+            return findMethodExact(clazz, methodName, parameterTypes);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    public static Field findField(Class<?> clazz, String fieldName) {
+        Class<?> current = clazz;
+        while (current != null) {
+            try {
+                Field field = current.getDeclaredField(fieldName);
+                field.setAccessible(true);
+                return field;
+            } catch (NoSuchFieldException ignored) {
+            }
+            current = current.getSuperclass();
+        }
+        throw new NoSuchFieldError(clazz.getName() + "#" + fieldName);
+    }
+
+    public static Field findFieldIfExists(Class<?> clazz, String fieldName) {
+        try {
+            return findField(clazz, fieldName);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    public static Object getObjectField(Object obj, String fieldName) {
+        if (obj == null) throw new NullPointerException("object is null");
+        try {
+            return findField(obj.getClass(), fieldName).get(obj);
+        } catch (IllegalAccessException error) {
+            XposedHelpers.<RuntimeException>rethrow(error);
+            return null;
+        }
+    }
+
+    public static void setObjectField(Object obj, String fieldName, Object value) {
+        if (obj == null) throw new NullPointerException("object is null");
+        try {
+            findField(obj.getClass(), fieldName).set(obj, value);
+        } catch (IllegalAccessException error) {
+            XposedHelpers.<RuntimeException>rethrow(error);
+        }
+    }
+
+    public static boolean getBooleanField(Object obj, String fieldName) {
+        return ((Boolean) getFieldValue(obj, fieldName)).booleanValue();
+    }
+
+    public static void setBooleanField(Object obj, String fieldName, boolean value) {
+        setFieldValue(obj, fieldName, Boolean.valueOf(value));
+    }
+
+    public static byte getByteField(Object obj, String fieldName) {
+        return ((Number) getFieldValue(obj, fieldName)).byteValue();
+    }
+
+    public static void setByteField(Object obj, String fieldName, byte value) {
+        setFieldValue(obj, fieldName, Byte.valueOf(value));
+    }
+
+    public static char getCharField(Object obj, String fieldName) {
+        return ((Character) getFieldValue(obj, fieldName)).charValue();
+    }
+
+    public static void setCharField(Object obj, String fieldName, char value) {
+        setFieldValue(obj, fieldName, Character.valueOf(value));
+    }
+
+    public static short getShortField(Object obj, String fieldName) {
+        return ((Number) getFieldValue(obj, fieldName)).shortValue();
+    }
+
+    public static void setShortField(Object obj, String fieldName, short value) {
+        setFieldValue(obj, fieldName, Short.valueOf(value));
+    }
+
+    public static int getIntField(Object obj, String fieldName) {
+        return ((Number) getFieldValue(obj, fieldName)).intValue();
+    }
+
+    public static void setIntField(Object obj, String fieldName, int value) {
+        setFieldValue(obj, fieldName, Integer.valueOf(value));
+    }
+
+    public static long getLongField(Object obj, String fieldName) {
+        return ((Number) getFieldValue(obj, fieldName)).longValue();
+    }
+
+    public static void setLongField(Object obj, String fieldName, long value) {
+        setFieldValue(obj, fieldName, Long.valueOf(value));
+    }
+
+    public static float getFloatField(Object obj, String fieldName) {
+        return ((Number) getFieldValue(obj, fieldName)).floatValue();
+    }
+
+    public static void setFloatField(Object obj, String fieldName, float value) {
+        setFieldValue(obj, fieldName, Float.valueOf(value));
+    }
+
+    public static double getDoubleField(Object obj, String fieldName) {
+        return ((Number) getFieldValue(obj, fieldName)).doubleValue();
+    }
+
+    public static void setDoubleField(Object obj, String fieldName, double value) {
+        setFieldValue(obj, fieldName, Double.valueOf(value));
+    }
+
+    public static Object getStaticObjectField(Class<?> clazz, String fieldName) {
+        try {
+            return findField(clazz, fieldName).get(null);
+        } catch (IllegalAccessException error) {
+            XposedHelpers.<RuntimeException>rethrow(error);
+            return null;
+        }
+    }
+
+    public static void setStaticObjectField(Class<?> clazz, String fieldName, Object value) {
+        try {
+            findField(clazz, fieldName).set(null, value);
+        } catch (IllegalAccessException error) {
+            XposedHelpers.<RuntimeException>rethrow(error);
+        }
+    }
+
+    public static int getStaticIntField(Class<?> clazz, String fieldName) {
+        return ((Number) getStaticObjectField(clazz, fieldName)).intValue();
+    }
+
+    public static void setStaticIntField(Class<?> clazz, String fieldName, int value) {
+        setStaticObjectField(clazz, fieldName, Integer.valueOf(value));
+    }
+
+    public static boolean getStaticBooleanField(Class<?> clazz, String fieldName) {
+        return ((Boolean) getStaticObjectField(clazz, fieldName)).booleanValue();
+    }
+
+    public static void setStaticBooleanField(Class<?> clazz, String fieldName, boolean value) {
+        setStaticObjectField(clazz, fieldName, Boolean.valueOf(value));
+    }
+
+    public static Object callMethod(Object obj, String methodName, Object... args) {
+        if (obj == null) throw new NullPointerException("callMethod target is null");
+        Method method = findMethodBestMatch(obj.getClass(), methodName, getParameterTypes(args), args);
+        return invoke(method, obj, args);
+    }
+
+    public static Object callMethod(
+            Object obj, String methodName, Class<?>[] parameterTypes, Object... args) {
+        if (obj == null) throw new NullPointerException("callMethod target is null");
+        Method method = findMethodBestMatch(obj.getClass(), methodName, parameterTypes, args);
+        return invoke(method, obj, args);
+    }
+
+    public static Object callStaticMethod(Class<?> clazz, String methodName, Object... args) {
+        Method method = findMethodBestMatch(clazz, methodName, getParameterTypes(args), args);
+        return invoke(method, null, args);
+    }
+
+    public static Object callStaticMethod(
+            Class<?> clazz, String methodName, Class<?>[] parameterTypes, Object... args) {
+        Method method = findMethodBestMatch(clazz, methodName, parameterTypes, args);
+        return invoke(method, null, args);
+    }
+
+    public static Object newInstance(Class<?> clazz, Object... args) {
+        return newInstance(clazz, getParameterTypes(args), args);
+    }
+
+    public static Object newInstance(Class<?> clazz, Class<?>[] parameterTypes, Object... args) {
+        try {
+            Constructor<?> constructor = clazz.getDeclaredConstructor(parameterTypes);
+            constructor.setAccessible(true);
+            return constructor.newInstance(args);
+        } catch (InvocationTargetException error) {
+            XposedHelpers.<RuntimeException>rethrow(error.getCause());
+            return null;
+        } catch (Throwable error) {
+            XposedHelpers.<RuntimeException>rethrow(error);
+            return null;
+        }
+    }
+
+    public static Class<?>[] getParameterTypes(Object... args) {
+        Class<?>[] types = new Class<?>[args == null ? 0 : args.length];
+        for (int i = 0; i < types.length; i++) {
+            Object value = args[i];
+            if (value == null) {
+                types[i] = null;
+            } else if (value instanceof Class) {
+                types[i] = (Class<?>) value;
+            } else {
+                types[i] = value.getClass();
+            }
+        }
+        return types;
+    }
+
+    private static Object getFieldValue(Object obj, String fieldName) {
+        if (obj == null) throw new NullPointerException("object is null");
+        try {
+            return findField(obj.getClass(), fieldName).get(obj);
+        } catch (IllegalAccessException error) {
+            XposedHelpers.<RuntimeException>rethrow(error);
+            return null;
+        }
+    }
+
+    private static void setFieldValue(Object obj, String fieldName, Object value) {
+        if (obj == null) throw new NullPointerException("object is null");
+        try {
+            findField(obj.getClass(), fieldName).set(obj, value);
+        } catch (IllegalAccessException error) {
+            XposedHelpers.<RuntimeException>rethrow(error);
+        }
+    }
+
     private static Method findMethod(Class<?> clazz, String name, Class<?>[] types) {
         List<Class<?>> hierarchy = new ArrayList<>();
         Class<?> current = clazz;
@@ -1058,6 +1411,87 @@ public final class XposedHelpers {
             }
         }
         return null;
+    }
+
+    private static Method findMethodBestMatch(
+            Class<?> clazz, String name, Class<?>[] types, Object[] args) {
+        Method best = null;
+        int bestScore = Integer.MAX_VALUE;
+        Class<?> current = clazz;
+        while (current != null) {
+            for (Method method : current.getDeclaredMethods()) {
+                if (!method.getName().equals(name)) continue;
+                Class<?>[] parameters = method.getParameterTypes();
+                if (parameters.length != args.length) continue;
+                int score = matchScore(parameters, types, args);
+                if (score >= 0 && score < bestScore) {
+                    method.setAccessible(true);
+                    best = method;
+                    bestScore = score;
+                }
+            }
+            current = current.getSuperclass();
+        }
+        if (best == null) throw new NoSuchMethodError(clazz.getName() + "#" + name);
+        return best;
+    }
+
+    private static int matchScore(Class<?>[] parameters, Class<?>[] types, Object[] args) {
+        int score = 0;
+        for (int i = 0; i < parameters.length; i++) {
+            Class<?> parameter = parameters[i];
+            Class<?> type = types != null && i < types.length ? types[i] : null;
+            if (type == null) {
+                if (args[i] == null) {
+                    if (parameter.isPrimitive()) return -1;
+                    score++;
+                } else {
+                    type = args[i].getClass();
+                }
+            }
+            if (type == null) continue;
+            if (parameter.equals(type)) continue;
+            if (compatible(parameter, type)) {
+                score += 2;
+            } else {
+                return -1;
+            }
+        }
+        return score;
+    }
+
+    private static boolean compatible(Class<?> parameter, Class<?> argument) {
+        if (parameter.isAssignableFrom(argument)) return true;
+        if (!parameter.isPrimitive()) return false;
+        if (parameter == boolean.class) return argument == Boolean.class;
+        if (parameter == char.class) return argument == Character.class;
+        if (!Number.class.isAssignableFrom(argument)) return false;
+        if (parameter == byte.class) return argument == Byte.class;
+        if (parameter == short.class) return argument == Short.class || argument == Byte.class;
+        if (parameter == int.class) {
+            return argument == Integer.class || argument == Short.class || argument == Byte.class;
+        }
+        if (parameter == long.class) return Number.class.isAssignableFrom(argument);
+        if (parameter == float.class) return Number.class.isAssignableFrom(argument);
+        if (parameter == double.class) return Number.class.isAssignableFrom(argument);
+        return false;
+    }
+
+    private static Object invoke(Method method, Object receiver, Object[] args) {
+        try {
+            return method.invoke(receiver, args);
+        } catch (InvocationTargetException error) {
+            XposedHelpers.<RuntimeException>rethrow(error.getCause());
+            return null;
+        } catch (Throwable error) {
+            XposedHelpers.<RuntimeException>rethrow(error);
+            return null;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T extends Throwable> void rethrow(Throwable error) throws T {
+        throw (T) error;
     }
 
     private static XC_MethodHook callback(Object[] values) {
@@ -1089,6 +1523,7 @@ import com.liquidglass.chatnotify.plugin.PluginContext;
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 import de.robv.android.xposed.XposedBridge;
+import java.lang.reflect.Field;
 
 public final class XposedPluginAdapter implements ChatNotifyPlugin {
     @Override
@@ -1096,7 +1531,14 @@ public final class XposedPluginAdapter implements ChatNotifyPlugin {
         CompatRuntime.install(context);
         try {
             Class<?> type = Class.forName("__HOOK_CLASS__", true, getClass().getClassLoader());
-            Object instance = type.getDeclaredConstructor().newInstance();
+            Object instance;
+            try {
+                instance = type.getDeclaredConstructor().newInstance();
+            } catch (NoSuchMethodException missing) {
+                Field singleton = type.getDeclaredField("INSTANCE");
+                singleton.setAccessible(true);
+                instance = singleton.get(null);
+            }
             if (instance instanceof IXposedHookLoadPackage) {
                 XC_LoadPackage.LoadPackageParam param = new XC_LoadPackage.LoadPackageParam();
                 param.packageName = context.packageName();
@@ -1122,6 +1564,88 @@ public final class XposedPluginAdapter implements ChatNotifyPlugin {
 '''
 
 
+def is_build_source_path(name: str, suffix: str) -> bool:
+    if not name.lower().endswith(suffix):
+        return False
+    normalized = "/" + name.replace("\\", "/")
+    parts = [part for part in normalized.split("/") if part]
+    if any(part in ("build", ".gradle", ".idea", ".git") for part in parts[:-1]):
+        return False
+    if "/de/robv/android/xposed/" in normalized or "/com/chatnotify/compat/" in normalized:
+        return False
+    return True
+
+
+def select_entry_source_closure(
+    source_bytes: dict[str, bytes], native_plugin: bool, xposed_entry: str
+) -> dict[str, bytes]:
+    if not any(name.lower().endswith(".kt") for name in source_bytes):
+        return dict(source_bytes)
+    texts = {name: data.decode("utf-8", "replace") for name, data in source_bytes.items()}
+    symbol_files: dict[str, set[str]] = {}
+    for name, text in texts.items():
+        for match in re.finditer(r"\b(?:class|interface|object)\s+(\w+)", text):
+            symbol_files.setdefault(match.group(1), set()).add(name)
+    roots: set[str] = set()
+    entry_name = xposed_entry.rsplit(".", 1)[-1] if xposed_entry else ""
+    for name, text in texts.items():
+        if entry_name and re.search(r"\b(?:class|object)\s+" + re.escape(entry_name) + r"\b", text):
+            roots.add(name)
+        if native_plugin and "ChatNotifyPlugin" in text:
+            roots.add(name)
+    if not roots:
+        return dict(source_bytes)
+    selected = set(roots)
+    queue = list(roots)
+    while queue:
+        name = queue.pop()
+        text = texts[name]
+        for symbol, files in symbol_files.items():
+            if not files or name in files and len(files) == 1:
+                continue
+            if not re.search(r"\b" + re.escape(symbol) + r"\b", text):
+                continue
+            for other in files:
+                if other not in selected:
+                    selected.add(other)
+                    queue.append(other)
+    return {name: source_bytes[name] for name in sorted(selected)}
+
+
+def find_kotlin_stdlib(kotlinc: str) -> str:
+    candidates: list[Path] = []
+    override = os.environ.get("KOTLIN_STDLIB", "").strip()
+    if override:
+        candidates.append(Path(override))
+    kotlin_home = os.environ.get("KOTLIN_HOME", "").strip()
+    if kotlin_home:
+        candidates.append(Path(kotlin_home) / "lib" / "kotlin-stdlib.jar")
+    compiler = Path(kotlinc).resolve()
+    candidates.append(compiler.parent.parent / "lib" / "kotlin-stdlib.jar")
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    raise PublishError("服务器缺少 kotlin-stdlib.jar，无法构建 Kotlin 源码包")
+
+
+def build_config_source(package: str, meta_info: dict[str, Any]) -> str:
+    version_name = str(meta_info.get("version") or "1.0.0").replace("\\", "\\\\").replace('"', '\\"')
+    application_id = str(meta_info.get("package") or package).replace("\\", "\\\\").replace('"', '\\"')
+    version_code = int(meta_info.get("versionCode") or 1)
+    return (
+        f"package {package};\n"
+        "public final class BuildConfig {\n"
+        "    public static final boolean DEBUG = false;\n"
+        f'    public static final String APPLICATION_ID = "{application_id}";\n'
+        f'    public static final String LIBRARY_PACKAGE_NAME = "{application_id}";\n'
+        '    public static final String BUILD_TYPE = "release";\n'
+        '    public static final String FLAVOR = "";\n'
+        f"    public static final int VERSION_CODE = {version_code};\n"
+        f'    public static final String VERSION_NAME = "{version_name}";\n'
+        "}\n"
+    )
+
+
 def build_source_package(raw_bytes: bytes) -> tuple[dict[str, Any], bytes]:
     try:
         archive = zipfile.ZipFile(io.BytesIO(raw_bytes))
@@ -1132,24 +1656,20 @@ def build_source_package(raw_bytes: bytes) -> tuple[dict[str, Any], bytes]:
             name for name in archive.namelist()
             if name and not name.endswith("/") and not name.startswith("__MACOSX/")
         ]
-        if not any(name.lower().endswith(".java") for name in names):
-            if any(name.lower().endswith(".kt") for name in names):
-                raise PublishError("源码包目前只支持 Java 源码；Kotlin 项目请先构建成 APK 再上传")
-            raise PublishError("源码包里没有找到 Java 源码文件")
-        java_bytes = {
+        source_bytes = {
             name: archive.read(name)
             for name in names
-            if name.lower().endswith(".java")
-            and not name.startswith(("build/", "app/build/"))
-            and "/de/robv/android/xposed/" not in "/" + name
-            and "/com/chatnotify/compat/" not in "/" + name
+            if is_build_source_path(name, ".java") or is_build_source_path(name, ".kt")
         }
-        if not java_bytes:
-            raise PublishError("源码包里没有可用于构建的 Java 源码文件")
-        meta_info = read_source_metadata(archive, names, {
-            name: data.decode("utf-8", "replace") for name, data in java_bytes.items()
-        })
-    native_plugin = any("ChatNotifyPlugin" in data.decode("utf-8", "replace") for data in java_bytes.values())
+        if not source_bytes:
+            if any(name.lower().endswith(".kt") for name in names):
+                raise PublishError("源码包里没有可用于构建的 Kotlin 源码文件")
+            raise PublishError("源码包里没有找到 Java 或 Kotlin 源码文件")
+        source_texts = {
+            name: data.decode("utf-8", "replace") for name, data in source_bytes.items()
+        }
+        meta_info = read_source_metadata(archive, names, source_texts)
+    native_plugin = any("ChatNotifyPlugin" in text for text in source_texts.values())
     xposed_entry = str(meta_info.get("xposedEntry") or "").strip()
     if not native_plugin and not xposed_entry:
         raise PublishError("源码里没有找到 ChatNotifyPlugin 或 IXposedHookLoadPackage 入口，无法构建模块")
@@ -1157,6 +1677,11 @@ def build_source_package(raw_bytes: bytes) -> tuple[dict[str, Any], bytes]:
     android_jar = find_android_jar()
     javac = find_build_tool("javac", "构建源码包")
     d8 = find_build_tool("d8", "构建源码包")
+    has_kotlin = any(name.lower().endswith(".kt") for name in source_bytes)
+    compile_bytes = (
+        select_entry_source_closure(source_bytes, native_plugin, xposed_entry)
+        if has_kotlin else source_bytes
+    )
     with tempfile.TemporaryDirectory(prefix="chatnotify-src-") as temp:
         root = Path(temp)
         api_source = root / "api-source"
@@ -1180,7 +1705,7 @@ def build_source_package(raw_bytes: bytes) -> tuple[dict[str, Any], bytes]:
                 jar.write(path, path.relative_to(api_classes).as_posix())
 
         sources = root / "sources"
-        for name, data in java_bytes.items():
+        for name, data in compile_bytes.items():
             rel = Path(name)
             target = sources.joinpath(*[part for part in rel.parts if part not in ("", ".", "..")])
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -1201,27 +1726,72 @@ def build_source_package(raw_bytes: bytes) -> tuple[dict[str, Any], bytes]:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content, encoding="utf-8")
 
+        compile_texts = {
+            name: data.decode("utf-8", "replace") for name, data in compile_bytes.items()
+        }
+        package_name = str(meta_info.get("namespace") or meta_info.get("package") or "").strip()
+        uses_build_config = any(re.search(r"\bBuildConfig\s*\.", text) for text in compile_texts.values())
+        defines_build_config = any(re.search(r"\bclass\s+BuildConfig\b", text) for text in compile_texts.values())
+        if uses_build_config and not defines_build_config:
+            generated_dir = sources / "generated"
+            if package_name:
+                generated_dir = generated_dir.joinpath(*package_name.split("."))
+            generated_dir.mkdir(parents=True, exist_ok=True)
+            (generated_dir / "BuildConfig.java").write_text(
+                build_config_source(package_name, {**meta_info, "package": package_name}),
+                encoding="utf-8",
+            )
+
+        java_files = sorted(str(path) for path in sources.rglob("*.java"))
+        kotlin_files = sorted(str(path) for path in sources.rglob("*.kt"))
         classes_dir = root / "classes"
         classes_dir.mkdir()
-        java_files = sorted(str(path) for path in sources.rglob("*.java"))
-        run_build_command([
-            javac, "-encoding", "UTF-8", "-source", "8", "-target", "8",
-            "-bootclasspath", android_jar, "-classpath", f"{android_jar}:{api_jar}",
-            "-d", str(classes_dir), *java_files,
-        ], "编译源码包")
+        if kotlin_files:
+            kotlinc = find_build_tool("kotlinc", "构建 Kotlin 源码包")
+            kotlin_stdlib = find_kotlin_stdlib(kotlinc)
+            kotlin_classes = root / "kotlin-classes"
+            kotlin_classes.mkdir()
+            kotlin_classpath = f"{android_jar}:{api_jar}:{kotlin_stdlib}"
+            run_build_command([
+                kotlinc, "-jvm-target", "1.8",
+                "-classpath", kotlin_classpath,
+                "-d", str(kotlin_classes), *kotlin_files, *java_files,
+            ], "编译 Kotlin 源码包")
+            if java_files:
+                run_build_command([
+                    javac, "-encoding", "UTF-8", "-source", "8", "-target", "8",
+                    "-bootclasspath", android_jar,
+                    "-classpath", f"{kotlin_classpath}:{kotlin_classes}",
+                    "-d", str(classes_dir), *java_files,
+                ], "编译源码包")
+            for path in sorted(kotlin_classes.rglob("*.class")):
+                target = classes_dir / path.relative_to(kotlin_classes)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, target)
+        else:
+            run_build_command([
+                javac, "-encoding", "UTF-8", "-source", "8", "-target", "8",
+                "-bootclasspath", android_jar, "-classpath", f"{android_jar}:{api_jar}",
+                "-d", str(classes_dir), *java_files,
+            ], "编译源码包")
         classes_jar = root / "classes.jar"
         with zipfile.ZipFile(classes_jar, "w") as jar:
             for path in sorted(classes_dir.rglob("*.class")):
                 jar.write(path, path.relative_to(classes_dir).as_posix())
         dex_dir = root / "dex"
         dex_dir.mkdir()
+        dex_inputs = [str(classes_jar)]
+        if kotlin_files:
+            dex_inputs.append(kotlin_stdlib)
         run_build_command([
             d8, "--min-api", "29", "--lib", android_jar, "--lib", str(api_jar),
-            "--output", str(dex_dir), str(classes_jar),
+            "--output", str(dex_dir), *dex_inputs,
         ], "转换 DEX")
         dex_path = dex_dir / "classes.dex"
         if not dex_path.is_file():
             raise PublishError("源码构建没有生成 classes.dex")
+        if any(path.name != "classes.dex" for path in dex_dir.glob("classes*.dex")):
+            raise PublishError("源码编译后的 DEX 超过单文件上限（65536 方法）")
         dex = dex_path.read_bytes()
 
     if native_plugin:

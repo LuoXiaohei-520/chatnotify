@@ -21,3 +21,5 @@
 
 9. 上传/修改模块包必须同时做 VirusTotal、格机/破坏性代码或脚本检测和敏感权限检测；命中格机脚本（`rm -rf` 绝对路径、`mkfs`、`dd if=/dev/zero`、`fastboot erase/-w`、`wipe data`、`--wipe_data` 等）或敏感权限时与恶意代码一样通过 `ModuleRejected` 自动驳回（评论原因、标记已驳回、关闭 `not_planned`）。扫描要覆盖原始上传包（含 `.sh/.py/.js` 等脚本）与最终规范包。任何形式的驳回都必须按模块编号精确调用 `module_files.cleanup_module`，删除对应仓库中该模块的 `modules/<id>.zip`、`source/<id>/` 全部文件、`images/<id>-*`/`images/<id>.*`、`adapters-src/<id>.zip` 及索引条目，并回读确认删除；禁止误删其他模块或公共文件。
 10. 同一账号累计两次恶意上传（VirusTotal 报毒或本地检测命中格机/破坏性代码，按 Issue 去重）时，上传流程必须自动写入 `.github/upload-blocklist.json` 永久拉黑，打上「永久拉黑」标签并关闭 Issue；被拉黑账号的后续上传必须在解析前直接拦截，不能只关闭当前 Issue。单次恶意上传记录 1/2 并警告；单纯敏感权限驳回不计入恶意次数。
+
+11. 源码包发布必须支持 Java、Kotlin 与混编：`publish_module.py` 使用 kotlinc + javac + D8，将 `kotlin-stdlib` 一起打进单文件 `classes.dex`，从 `assets/xposed_init` 定位 Hook 入口并按传递依赖裁剪掉无关 Compose/UI 源码，同时兼容 Gradle Kotlin DSL 的 `namespace`/`versionCode`/`versionName` 与 Kotlin `object` 单例入口。禁止再提示「源码包目前只支持 Java 源码」；每次改动必须通过 `scripts/module-upload/verify_source_builder.py`（Kotlin Xposed、Kotlin 原生插件、Java Xposed 三组回归）。

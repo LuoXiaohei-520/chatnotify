@@ -11,7 +11,7 @@ body:
     id: package
     attributes:
       label: 模块包
-      description: 选择源码 zip（含 Java 源码和 AndroidManifest.xml）、编译好的 APK，或含 APK 的 zip；上传完保留 github.com 链接。
+      description: 选择源码 zip（含 Java 或 Kotlin 源码和 AndroidManifest.xml）、编译好的 APK，或含 APK 的 zip；上传完保留 github.com 链接。
       placeholder: 点这里添加源码 zip 或 APK，上传完成后出现链接再继续下面。
     validations:
       required: true

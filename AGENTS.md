@@ -74,3 +74,10 @@
 - 清理必须严格按模块编号精确匹配，只能删除被驳回模块自己的文件，禁止误删其他模块、仓库公共文件或其他模块图片；清理后必须回读仓库树与线上索引确认目标文件与条目已不存在。编辑模块替换包被驳回时同样清理该模块在对应通道（正式版/测试版）的全部文件。
 - 上传扫描必须同时扫描原始上传包和最终规范包：源码 zip 里的 `.sh/.py/.js` 等脚本也要纳入检测，不能只扫描最终只含 `module.json` + `classes.dex` 的包。
 - 同一 GitHub 账号累计两次上传命中恶意代码或格机/破坏性代码的模块（以 `ModuleRejected` 自动驳回的 Issue 去重计数，同一 Issue 编辑重跑不重复计数）时，必须通过 `blocklist.py` 原子更新 `.github/upload-blocklist.json` 自动永久拉黑该账号，给 Issue 加「永久拉黑」标签并关闭为 `not_planned`。被拉黑账号的后续上传 Issue 必须在解析和检测前直接拦截关闭；第一次恶意上传只记录 1/2 并警告，单纯命中敏感权限不单独计入恶意次数。
+
+## 11. 源码包必须同时支持 Java 与 Kotlin
+
+- 源码发布流程必须支持 `.java`、`.kt` 以及 Java/Kotlin 混编；不得再以「只支持 Java 源码」拒绝 Kotlin 项目。构建机必须安装 Kotlin 编译器（`module-upload.yml` 中的 Kotlin 2.0.21），`publish_module.py` 的 `build_source_package` 负责 kotlinc 编译、javac 编译与 D8 合成单一 `classes.dex`。
+- Kotlin 模块必须打包 `kotlin-stdlib` 进最终 DEX（宿主 R8 混淆后不能依赖父 ClassLoader 的 Kotlin 运行时）；Xposed 入口支持 `class` 无参构造与 Kotlin `object` 的 `INSTANCE` 单例，兼容 `assets/xposed_init`、`IXposedHookLoadPackage` 的 Kotlin 冒号写法以及 Gradle Kotlin DSL 的 `namespace`/`versionCode`/`versionName`。
+- 完整 Android 工程里与 Hook 无关的 UI 源码（例如 Compose `MainActivity`）不进入源码构建闭包；只编译入口类及其传递依赖，并自动生成最小 `BuildConfig`。Xposed 兼容层必须提供 `XposedBridge.hookMethod`、`XposedHelpers.findMethodExact`、`callMethod`、字段读写等常用反射 API，不能留空实现。
+- 回归门禁：`scripts/module-upload/verify_source_builder.py` 在 `module-upload.yml` 每次运行前必须通过，覆盖 Kotlin Xposed、Kotlin 原生 `ChatNotifyPlugin` 与 Java Xposed 三种构建；改动构建器后必须本地用 `build_source_package` 验证真实 Kotlin 源码包并检查 DEX 含入口类与 `kotlin/jvm/internal/Intrinsics`。
