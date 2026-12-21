@@ -134,20 +134,28 @@ def _format_final_success(result: dict[str, Any]) -> str:
 def main() -> int:
     # 去掉人工审核闸门：上传 Issue 经校验和恶意代码检测后直接自动发布到测试版。
     base.github_owner_decision = lambda _issue: "approve"
-    base.ensure_label = lambda *_args, **_kwargs: None
-    base.remove_label = lambda *_args, **_kwargs: None
     base.format_final_success = _format_final_success
     original_publish = base.publish
 
     def publish_with_scan(meta: dict[str, Any], dex: bytes, changelog: str) -> dict[str, Any]:
         canonical = base.build_canonical_package(meta, dex)
-        security = scan.local_security_scan(scan.collect_scan_text(canonical))
+        scan_parts = [scan.collect_scan_text(canonical)]
+        raw_package = _STATE.get("raw_package")
+        if isinstance(raw_package, bytes) and raw_package:
+            scan_parts.insert(0, scan.collect_scan_text(raw_package))
+        security = scan.local_security_scan("\n".join(scan_parts))
         vt = scan.virustotal_scan(canonical)
+        reasons: list[str] = []
         if str(vt.get("summary") or "").startswith("发现风险"):
             engines = "、".join(vt.get("engines") or [])
-            raise base.PublishError(
-                "检测到恶意代码，已自动驳回：" + str(vt.get("summary")) + (f"（{engines}）" if engines else "")
+            reasons.append(
+                "检测到恶意代码：" + str(vt.get("summary")) + (f"（{engines}）" if engines else "")
             )
+        for reason in security.get("rejectReasons") or []:
+            if reason not in reasons:
+                reasons.append(str(reason))
+        if reasons:
+            raise base.ModuleRejected(str(meta.get("id") or ""), "beta", "；".join(reasons))
         _STATE["security"] = security
         _STATE["vt"] = vt
         # publish() 内部会再次生成模块包，这里复用已查杀的字节，避免 ZIP 时间戳变化导致检测与上架内容不一致。
@@ -159,6 +167,13 @@ def main() -> int:
         return result
 
     base.publish = publish_with_scan
+    original_parse_upload = base.parse_upload
+
+    def parse_upload_capture(raw_bytes: bytes) -> tuple[dict[str, Any], bytes]:
+        _STATE["raw_package"] = raw_bytes
+        return original_parse_upload(raw_bytes)
+
+    base.parse_upload = parse_upload_capture
     original_apply_form_metadata = base.apply_form_metadata
 
     def apply_form_metadata_with_defaults(meta: dict[str, Any], issue_body: str) -> None:

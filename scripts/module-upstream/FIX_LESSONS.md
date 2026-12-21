@@ -68,3 +68,10 @@
 - 根因：`publish_module.apply_form_metadata` 把「原始开源链接」直接覆盖到 `meta["openSource"]`，`bind_upstream.py` 也从 `openSource` 推断上游；`build_source_package` 只读取 AndroidManifest，没有读取源码包里的 `module.json`。
 - 修复：新增 `scripts/module-upload/open_source.py` 与 `upstreamUrl` 保存「原始开源链接」，`auto_publish_module.py` 在上传流程屏蔽旧字段覆盖，`bind_upstream.py` 只读取 `upstreamUrl`；`openSource` 专用于「开源项目声明」并在详情页展示，`upstreamUrl` 也在详情页单独展示、不隐藏在发布元数据中；Issue 模板新增独立「开源项目声明」字段；未填写时自动从源码 zip 或 APK 的 `module.json` 读取并规范化为 `{name,url,note}`，没有就省略，不沿用旧声明。
 - 回归门禁：上传解析测试必须覆盖表单声明覆盖、留空自动读取、源码/APK 无声明时不写三点；只填「原始开源链接」不得改变 `openSource`，只填「开源项目声明」不得触发上游绑定。
+
+## 10. 恶意代码检测缺少格机脚本/敏感权限，驳回后未清理模块残留文件
+
+- 现象：模块上传/替换时本地检测只标记风险等级、不会驳回，且没有专门的格机/破坏性脚本检测和敏感权限自动驳回；驳回后对应模块在 Gitee 仓库的 zip、source、图片等残留文件不会自动清理。
+- 根因：`sync_review_index.local_security_scan` 只做展示性关键词统计，`auto_publish_module` 与 `edit_module` 仅以 VirusTotal 结果触发驳回；上传扫描只扫描最终规范包（仅 `module.json` + `classes.dex`），没有扫描原始上传包中的 `.sh/.py/.js` 等脚本；驳回分支只关闭 Issue，没有调用仓库清理逻辑。
+- 修复：`sync_review_index.py` 新增 `DESTRUCTIVE_PATTERNS`、`REJECT_PERMISSION_REASONS` 并返回 `rejectReasons`；`auto_publish_module.py` 捕获原始上传包与最终包一起扫描，`edit_module.py` 同样合并扫描，命中后抛出 `ModuleRejected` 统一走驳回流程；新增 `module_files.py` 按模块编号精确删除对应通道仓库的 `modules/<id>.zip`、`source/<id>/**`、`images/<id>-*`/`images/<id>.*`、`adapters-src/<id>.zip` 并移除索引条目，自动驳回和管理员驳回、模块修改驳回全部接入清理，评论中汇报清理结果。
+- 回归门禁：上传含 `rm -rf /data/system` 的 `.sh` 脚本必须返回 `rejectReasons` 并走驳回；带 `android.permission.CAMERA` 等敏感权限必须驳回，仅 `INTERNET` 不驳回；现有正式版 12 个模块不得产生 `rejectReasons`；清理测试必须验证只匹配目标模块路径且清理后仓库树和索引均无该模块残留。

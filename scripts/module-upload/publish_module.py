@@ -49,6 +49,16 @@ class PublishError(Exception):
     pass
 
 
+class ModuleRejected(PublishError):
+    """检测到高风险内容或管理员驳回时使用，触发统一清理后关闭 Issue。"""
+
+    def __init__(self, module_id: str, channel: str, reason: str):
+        super().__init__(reason)
+        self.module_id = module_id
+        self.channel = channel
+        self.reason = reason
+
+
 def issue_section(body: str, heading: str) -> str:
     pattern = re.compile(r"^###\s*" + re.escape(heading) + r"\s*$(.*?)(?=^###\s|\Z)", re.M | re.S)
     match = pattern.search(body)
@@ -1688,11 +1698,87 @@ def format_final_success(result: dict[str, Any]) -> str:
     )
 
 
-def format_rejected() -> str:
-    return (
-        "## 模块已驳回\n\n"
-        f"管理员 @{OWNER_LOGIN} 已驳回本次上传，不会发布到测试版。修改后可重新提交上传 Issue。"
-    )
+def cleanup_rejected_files(module_id: str, channel: str, reason: str) -> dict[str, Any]:
+    """驳回后删除该模块在对应仓库中的索引条目和全部关联文件。"""
+    if not module_id:
+        return {"ok": False, "error": "未能识别被驳回模块的编号，未执行文件清理"}
+    try:
+        import module_files
+
+        result = module_files.cleanup_module(sys.modules[__name__], channel, module_id, reason)
+        result["ok"] = True
+        return result
+    except Exception as exc:  # noqa: BLE001 - 驳回结果必须返回并说明清理失败
+        print(f"cleanup rejected module failed: {exc}", file=sys.stderr)
+        return {"ok": False, "moduleId": module_id, "channel": channel, "error": str(exc)}
+
+
+def format_cleanup_result(cleanup: dict[str, Any] | None) -> list[str]:
+    if not cleanup:
+        return []
+    if cleanup.get("ok"):
+        deleted = cleanup.get("deleted") or []
+        return [
+            "",
+            "### 残留文件清理",
+            "",
+            f"- 已清理模块 `{cleanup.get('moduleId') or ''}` 的关联文件 {len(deleted)} 个"
+            + ("（并已移除仓库索引条目）" if cleanup.get("entryRemoved") else ""),
+        ]
+    return [
+        "",
+        "### 残留文件清理",
+        "",
+        f"- 清理失败：{cleanup.get('error') or '未知错误'}，请管理员手动检查对应模块仓库。",
+    ]
+
+
+def format_rejected(
+    reason: str = "",
+    cleanup: dict[str, Any] | None = None,
+    *,
+    automatic: bool = False,
+) -> str:
+    if automatic:
+        head = "## 模块已驳回\n\n自动检测到高风险内容，已驳回本次上传，不会发布到测试版。"
+    else:
+        head = f"## 模块已驳回\n\n管理员 @{OWNER_LOGIN} 已驳回本次上传，不会发布到测试版。"
+    lines = [head]
+    if reason:
+        lines.extend(["", f"- 驳回原因：{reason}"])
+    lines.extend(format_cleanup_result(cleanup))
+    lines.extend(["", "修改后可重新提交上传 Issue。"])
+    return "\n".join(lines)
+
+
+def handle_module_rejected(
+    module_id: str,
+    channel: str,
+    reason: str,
+    *,
+    automatic: bool = True,
+) -> dict[str, Any]:
+    ensure_label(REJECT_LABEL, "CF222E", "驳回的上传模块")
+    remove_label(APPROVAL_LABEL)
+    cleanup = cleanup_rejected_files(module_id, channel, reason)
+    github_post_review(format_rejected(reason, cleanup, automatic=automatic))
+    github_close_issue("not_planned")
+    return cleanup
+
+
+def extract_module_id_from_issue(issue_context: dict[str, Any]) -> str:
+    issue_body = str(issue_context.get("body") or "")
+    urls = extract_attachment_urls(issue_body)
+    for url in urls:
+        try:
+            data = download_attachment(url, os.environ.get("GITHUB_TOKEN", ""))
+            meta, _dex = parse_upload(data)
+            module_id = str(meta.get("id") or "").strip()
+            if ID_RE.fullmatch(module_id):
+                return module_id
+        except Exception:  # noqa: BLE001 - 驳回时尽量识别编号，解析失败不阻塞驳回
+            continue
+    return ""
 
 
 def github_comment_failure(error: str) -> None:
@@ -1710,11 +1796,13 @@ def main() -> int:
         issue_context = load_issue_context()
         decision = github_owner_decision(issue_context)
         if decision == "reject":
-            ensure_label(REJECT_LABEL, "CF222E", "管理员驳回的上传模块")
+            module_id = extract_module_id_from_issue(issue_context)
+            cleanup = cleanup_rejected_files(module_id, "beta", "管理员驳回")
+            ensure_label(REJECT_LABEL, "CF222E", "驳回的上传模块")
             remove_label(APPROVAL_LABEL)
-            github_post_review(format_rejected())
+            github_post_review(format_rejected("管理员驳回", cleanup, automatic=False))
             github_close_issue("not_planned")
-            print(json.dumps({"rejected": True}, ensure_ascii=False))
+            print(json.dumps({"rejected": True, "cleanup": cleanup}, ensure_ascii=False))
             return 0
         issue_body = str(issue_context.get("body") or os.environ.get("ISSUE_BODY", ""))
         author = str((issue_context.get("user") or {}).get("login") or os.environ.get("ISSUE_AUTHOR", ""))
@@ -1780,6 +1868,10 @@ def main() -> int:
         github_post_review(format_final_success(result))
         github_close_issue("completed")
         print(json.dumps(result, ensure_ascii=False))
+        return 0
+    except ModuleRejected as exc:
+        cleanup = handle_module_rejected(exc.module_id, exc.channel, exc.reason, automatic=True)
+        print(json.dumps({"rejected": True, "moduleId": exc.module_id, "reason": exc.reason, "cleanup": cleanup}, ensure_ascii=False))
         return 0
     except PublishError as exc:
         github_comment_failure(str(exc))

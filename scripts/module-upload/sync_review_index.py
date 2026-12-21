@@ -44,6 +44,58 @@ PERMISSION_REASONS = {
     "INTERNET": "网络访问",
 }
 
+REJECT_PERMISSION_REASONS = {
+    "READ_SMS": "读取短信",
+    "RECEIVE_SMS": "接收短信",
+    "SEND_SMS": "发送短信",
+    "READ_CALL_LOG": "读取通话记录",
+    "WRITE_CALL_LOG": "写入通话记录",
+    "PROCESS_OUTGOING_CALLS": "监听拨出电话",
+    "CALL_PHONE": "拨打电话",
+    "ANSWER_PHONE_CALLS": "接听电话",
+    "READ_CONTACTS": "读取联系人",
+    "WRITE_CONTACTS": "修改联系人",
+    "GET_ACCOUNTS": "读取账户",
+    "READ_CALENDAR": "读取日历",
+    "WRITE_CALENDAR": "修改日历",
+    "CAMERA": "使用相机",
+    "RECORD_AUDIO": "录音",
+    "BODY_SENSORS": "读取身体传感器",
+    "ACCESS_FINE_LOCATION": "精确定位",
+    "ACCESS_COARSE_LOCATION": "粗略定位",
+    "ACCESS_BACKGROUND_LOCATION": "后台定位",
+    "READ_PHONE_STATE": "读取手机状态和设备标识",
+    "READ_PHONE_NUMBERS": "读取本机号码",
+    "BIND_ACCESSIBILITY_SERVICE": "无障碍服务",
+    "BIND_DEVICE_ADMIN": "设备管理器",
+    "BIND_NOTIFICATION_LISTENER_SERVICE": "通知使用权",
+    "MANAGE_EXTERNAL_STORAGE": "管理所有文件",
+    "READ_EXTERNAL_STORAGE": "读取外部存储",
+    "WRITE_EXTERNAL_STORAGE": "写入外部存储",
+    "READ_MEDIA_IMAGES": "读取图片",
+    "READ_MEDIA_VIDEO": "读取视频",
+    "READ_MEDIA_AUDIO": "读取音频",
+    "REQUEST_INSTALL_PACKAGES": "安装应用",
+    "DELETE_PACKAGES": "卸载应用",
+    "SYSTEM_ALERT_WINDOW": "悬浮窗",
+    "QUERY_ALL_PACKAGES": "查询所有应用",
+    "PACKAGE_USAGE_STATS": "读取应用使用情况",
+    "WRITE_SECURE_SETTINGS": "修改安全设置",
+    "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS": "忽略电池优化",
+}
+
+DESTRUCTIVE_PATTERNS: list[tuple[str, str]] = [
+    (r"\brm\s+-(?:[A-Za-z]*r[A-Za-z]*f|[A-Za-z]*f[A-Za-z]*r)[A-Za-z]*\s+(?:--no-preserve-root\s+)?(?:['\"]?(?:/\S*|\$[A-Za-z_]\w*(?:/\S*)?|\$\{[A-Za-z_]\w*\}(?:/\S*)?|~(?:/\S*)?)|['\"]?\*)", "rm -rf 绝对路径/变量路径"),
+    (r"\bmkfs(?:\.[A-Za-z0-9_]+)?\b", "mkfs 格式化命令"),
+    (r"\bdd\s+if=/dev/(?:zero|random|urandom)\b", "dd 写入设备命令"),
+    (r"\bfastboot\s+(?:-w|erase|format)\b", "fastboot 清空/格式化命令"),
+    (r"\bwipe\s+(?:data|userdata|cache|metadata|all)\b", "wipe 清空数据命令"),
+    (r"--wipe_data\b", "--wipe_data 清空数据参数"),
+    (r"\breboot\s+(?:recovery|bootloader|fastboot)\b", "重启到 Recovery/Bootloader"),
+    (r"\bformat\s+(?:/data|/system|/sdcard|userdata)\b", "format 格式化命令"),
+    (r":\(\)\s*\{\s*:\|:&\s*\};:", "fork 炸弹脚本"),
+]
+
 SCAN_PATTERNS: list[tuple[str, str, list[tuple[str, str]]]] = [
     ("高", "动态加载代码", [
         (r"DexClassLoader", "DexClassLoader"),
@@ -152,7 +204,11 @@ def collect_scan_text(data: bytes) -> str:
                 if info.is_dir():
                     continue
                 name = info.filename.lower()
-                if not name.endswith((".dex", ".java", ".kt", ".xml", ".json", ".txt", ".smali", ".properties")):
+                if not name.endswith((
+                    ".dex", ".java", ".kt", ".xml", ".json", ".txt", ".smali", ".properties",
+                    ".sh", ".bash", ".zsh", ".py", ".js", ".mjs", ".lua", ".bat", ".cmd", ".ps1",
+                    ".rc", ".prop", ".cfg", ".conf", ".ini", ".yaml", ".yml", ".html",
+                )):
                     continue
                 if info.file_size > 4 * 1024 * 1024:
                     continue
@@ -179,6 +235,11 @@ def collect_scan_text(data: bytes) -> str:
 def local_security_scan(text: str) -> dict[str, Any]:
     details: list[str] = []
     levels: list[str] = []
+    reject_reasons: list[str] = []
+    destructive_labels: list[str] = []
+    for pattern, label in DESTRUCTIVE_PATTERNS:
+        if re.search(pattern, text, re.I) and label not in destructive_labels:
+            destructive_labels.append(label)
     for level, category, patterns in SCAN_PATTERNS:
         count = 0
         examples: list[str] = []
@@ -196,11 +257,35 @@ def local_security_scan(text: str) -> dict[str, Any]:
     if interesting:
         levels.append("中" if any(PERMISSION_REASONS[name] not in ("发送通知", "读取网络状态") for name in interesting) else "低")
         details.append("【权限】" + "、".join(f"{name}（{PERMISSION_REASONS[name]}）" for name in interesting[:8]))
+    sensitive = [name for name in permissions if name in REJECT_PERMISSION_REASONS]
+    if destructive_labels:
+        levels.append("高")
+        reason = "检测到格机/破坏性代码或脚本：" + "、".join(destructive_labels[:6])
+        reject_reasons.append(reason)
+        details.insert(0, "【高】【格机/破坏性脚本】" + "、".join(destructive_labels[:6]))
+    if sensitive:
+        levels.append("高")
+        reason = "检测到敏感权限：" + "、".join(
+            f"{name}（{REJECT_PERMISSION_REASONS[name]}）" for name in sensitive[:12]
+        )
+        reject_reasons.append(reason)
+        details.insert(0, "【高】【敏感权限】" + "、".join(
+            f"{name}（{REJECT_PERMISSION_REASONS[name]}）" for name in sensitive[:12]
+        ))
     risk = "高" if "高" in levels else "中" if "中" in levels else "低" if "低" in levels else "未发现明显可疑项"
     if not details:
         details.append("未命中危险 API 关键词，未发现敏感权限")
+    if reject_reasons:
+        details.append("说明：命中格机/破坏性脚本或敏感权限会像恶意代码一样自动驳回。")
     details.append("说明：本地静态检测基于源码/DEX/Manifest 关键词，不能替代完整安全审计。")
-    return {"summary": f"风险等级：{risk}", "details": details[:12]}
+    summary = f"风险等级：{risk}" + ("（自动驳回）" if reject_reasons else "")
+    return {
+        "summary": summary,
+        "details": details[:12],
+        "destructive": bool(destructive_labels),
+        "sensitivePermissions": sensitive,
+        "rejectReasons": reject_reasons,
+    }
 
 
 def vt_summary(sha256: str, stats: Any, results: Any) -> dict[str, Any]:

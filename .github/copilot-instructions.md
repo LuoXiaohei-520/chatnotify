@@ -18,3 +18,5 @@
 7. 所有修改模块仓库 `modules.json` 的流程必须用 Gitee contents API 读取最新索引与 sha，只局部合并或移除本模块条目，写入冲突时重读重试；禁止用任务启动时的旧索引整份回写（raw 地址存在 60 秒 CDN 缓存）。不同模块并发发布时整份覆盖会导致正式版元数据回退、zip 与索引 size/md5 不一致而下载失败。自动上传、转正、下架统一调用 `atomic_index.py` 的 `read_live_index` / `mutate_live_index` / `replace_module_entry` / `remove_module_entry`，发布后回读索引与模块包校验 version/size/md5。
 
 8. 「原始开源链接」写入 `upstreamUrl`，既用于自动更新绑定，也在模块详情页展示；`bind_upstream.py` 只能读取该字段；「开源项目声明」写入 `openSource` 在详情页单独展示。上传流程由 `open_source.py` 与 `auto_publish_module.py` 解析，表单必须保留独立的「开源项目声明」填写项；未填写时自动从源码/APK 的 `module.json` 读取 `openSource`，有则写入、无则不写，禁止用「原始开源链接」覆盖或替代，也不得沿用旧版本声明。
+
+9. 上传/修改模块包必须同时做 VirusTotal、格机/破坏性代码或脚本检测和敏感权限检测；命中格机脚本（`rm -rf` 绝对路径、`mkfs`、`dd if=/dev/zero`、`fastboot erase/-w`、`wipe data`、`--wipe_data` 等）或敏感权限时与恶意代码一样通过 `ModuleRejected` 自动驳回（评论原因、标记已驳回、关闭 `not_planned`）。扫描要覆盖原始上传包（含 `.sh/.py/.js` 等脚本）与最终规范包。任何形式的驳回都必须按模块编号精确调用 `module_files.cleanup_module`，删除对应仓库中该模块的 `modules/<id>.zip`、`source/<id>/` 全部文件、`images/<id>-*`/`images/<id>.*`、`adapters-src/<id>.zip` 及索引条目，并回读确认删除；禁止误删其他模块或公共文件。

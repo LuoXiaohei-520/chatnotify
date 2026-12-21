@@ -256,6 +256,7 @@ def main() -> int:
         old_meta = dict(current)
         existing_code = current.get("versionCode")
         replaced = False
+        uploaded_raw = b""
         urls = pub.extract_attachment_urls(body)
         if urls:
             uploaded = None
@@ -263,7 +264,9 @@ def main() -> int:
             for url in urls:
                 try:
                     candidate = pub.download_attachment(url, os.environ.get("GITHUB_TOKEN", ""))
-                    uploaded = pub.parse_upload(candidate)
+                    parsed = pub.parse_upload(candidate)
+                    uploaded = parsed
+                    uploaded_raw = candidate
                     break
                 except pub.PublishError as exc:
                     last_error = str(exc)
@@ -296,13 +299,22 @@ def main() -> int:
             raise pub.PublishError("生成的模块包超过 20MB 上限")
         security_summary = ""
         if replaced:
-            security = scan.local_security_scan(scan.collect_scan_text(canonical))
+            scan_parts = [scan.collect_scan_text(canonical)]
+            if uploaded_raw:
+                scan_parts.insert(0, scan.collect_scan_text(uploaded_raw))
+            security = scan.local_security_scan("\n".join(scan_parts))
             vt = scan.virustotal_scan(canonical)
+            reasons: list[str] = []
             if str(vt.get("summary") or "").startswith("发现风险"):
                 engines = "、".join(vt.get("engines") or [])
-                raise pub.PublishError(
-                    "检测到恶意代码，已自动驳回：" + str(vt.get("summary")) + (f"（{engines}）" if engines else "")
+                reasons.append(
+                    "检测到恶意代码：" + str(vt.get("summary")) + (f"（{engines}）" if engines else "")
                 )
+            for reason in security.get("rejectReasons") or []:
+                if reason not in reasons:
+                    reasons.append(str(reason))
+            if reasons:
+                raise pub.ModuleRejected(module_id, channel, "；".join(reasons))
             security_summary = str(security.get("summary") or "")
 
         message = f"修改扩展模块 {module_id} 信息"
@@ -349,6 +361,23 @@ def main() -> int:
         github.github_comment("\n".join(lines))
         github.github_close("completed")
         print(json.dumps({"edited": module_id, "channel": channel, "changed": changed, "replaced": replaced}, ensure_ascii=False))
+        return 0
+    except pub.ModuleRejected as exc:
+        cleanup = pub.cleanup_rejected_files(exc.module_id, exc.channel, exc.reason)
+        pub.ensure_label(pub.REJECT_LABEL, "CF222E", "驳回的模块")
+        pub.remove_label(pub.APPROVAL_LABEL)
+        lines = [
+            "## 模块修改已驳回",
+            "",
+            f"- 模块：`{exc.module_id}`",
+            f"- 通道：{CHANNEL_NAMES.get(exc.channel, exc.channel)}",
+            f"- 驳回原因：{exc.reason}",
+        ]
+        lines.extend(pub.format_cleanup_result(cleanup))
+        lines.extend(["", "本次修改未发布，修改后可重新提交修改 Issue。"])
+        github.github_comment("\n".join(lines))
+        github.github_close("not_planned")
+        print(json.dumps({"rejected": True, "moduleId": exc.module_id, "reason": exc.reason, "cleanup": cleanup}, ensure_ascii=False))
         return 0
     except pub.PublishError as exc:
         github.github_comment(f"## 模块信息修改失败\n\n{exc}\n\n修正后可编辑本 Issue 重新触发。")
