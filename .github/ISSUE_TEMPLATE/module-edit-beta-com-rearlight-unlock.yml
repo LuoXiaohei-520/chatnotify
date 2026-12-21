@@ -90,7 +90,7 @@ body:
     attributes:
       label: "更新日志"
       description: "每行一条，提交后自动编号；清空可移除"
-      value: "1. 首个模块版本\n2. <!-- Kotlin 构建器回归 -->"
+      value: "1. 修复作用域被错误写成 Android 系统（android）的问题，改为系统框架（system）。"
     validations:
       required: false
   - type: textarea
