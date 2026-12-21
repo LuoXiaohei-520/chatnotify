@@ -23,3 +23,5 @@
 10. 同一账号累计两次恶意上传（VirusTotal 报毒或本地检测命中格机/破坏性代码，按 Issue 去重）时，上传流程必须自动写入 `.github/upload-blocklist.json` 永久拉黑，打上「永久拉黑」标签并关闭 Issue；被拉黑账号的后续上传必须在解析前直接拦截，不能只关闭当前 Issue。单次恶意上传记录 1/2 并警告；单纯敏感权限驳回不计入恶意次数。
 
 11. 源码包发布必须支持 Java、Kotlin 与混编：`publish_module.py` 使用 kotlinc + javac + D8，将 `kotlin-stdlib` 一起打进单文件 `classes.dex`，从 `assets/xposed_init` 定位 Hook 入口并按传递依赖裁剪掉无关 Compose/UI 源码，同时兼容 Gradle Kotlin DSL 的 `namespace`/`versionCode`/`versionName` 与 Kotlin `object` 单例入口。禁止再提示「源码包目前只支持 Java 源码」；每次改动必须通过 `scripts/module-upload/verify_source_builder.py`（Kotlin Xposed、Kotlin 原生插件、Java Xposed 三组回归）。
+
+12. 系统框架作用域在模块仓库中统一写成 `system`：`publish_module.py` 入库前必须把 Xposed 清单里的 `android`/`System` 归一为 `system` 并同步归一 `scopeNames` 键，禁止原样写成 `android`（否则宿主显示「Android 系统」且无法注入系统框架）；`normalize_changelog` 必须剔除 `<!-- ... -->` 隐藏注释，Issue 编辑触发的注释不能进入 `updateLog`；`verify_source_builder.py` 必须覆盖这两项回归。

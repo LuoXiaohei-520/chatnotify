@@ -81,4 +81,12 @@
 - 现象：Issue #13「iQOO后置音乐和风扇光效解锁」上传 Kotlin 源码包 `RearLightUnlock-v1.0.6-src.zip` 后，GitHub Actions 报「模块发布失败 / 源码包目前只支持 Java 源码；Kotlin 项目请先构建成 APK 再上传」，开发者无法直接发布 Kotlin 模块。
 - 根因：`publish_module.build_source_package` 只收集 `.java` 并调用 `javac`；GitHub Actions 工作流只安装 Java 17 没有 `kotlinc`；现代表达式 Kotlin Android 工程的包名/版本号写在 `build.gradle.kts`（`namespace`、`versionCode`、`versionName`）而 Manifest 没有 `package` 属性，且工程带 Compose UI 源码（依赖 AndroidX 和 R），直接全量编译会失败；Xposed 兼容层也缺少 Kotlin 模块常用的 `XposedBridge.hookMethod` 与 `XposedHelpers.callMethod/findMethodExact` 等反射 API。
 - 修复：`publish_module.py` 增加 `.kt` 收集与 `kotlinc` 编译阶段，按入口 Xposed 类/`ChatNotifyPlugin` 实现类做传递依赖闭包，只编译 Hook 相关源码并生成最小 `BuildConfig`，再用 `javac` 编译 Java/兼容层并由 D8 把编译产物与 `kotlin-stdlib.jar` 合成为单个 `classes.dex`；`XposedBridge`/`XposedHelpers` 补齐 `hookMethod`、`callMethod`、`findMethodExact`、字段读写等常用反射 API 与 Kotlin `object` 单例实例化；`read_source_metadata` 支持从 `build.gradle.kts` 读取 `namespace`/`applicationId`/`versionCode`/`versionName`；`module-upload.yml` 安装 Kotlin 2.0.21 并运行构建器自检；上传表单说明改为 Java 或 Kotlin 源码。
-- 回归门禁：`scripts/module-upload/verify_source_builder.py` 必须覆盖 Kotlin Xposed、Kotlin 原生 `ChatNotifyPlugin`、Java Xposed 三组构建，校验元数据、入口与 DEX 中的 `kotlin/jvm/internal/Intrinsics`；真实 Issue #13 源码包已通过本地 `parse_upload` 验证生成 `com-rearlight-unlock` 1.0.6（7）、`scope=["android"]`、入口 `com.chatnotify.compat.XposedPluginAdapter`。
+- 回归门禁：`scripts/module-upload/verify_source_builder.py` 必须覆盖 Kotlin Xposed、Kotlin 原生 `ChatNotifyPlugin`、Java Xposed 三组构建，校验元数据、入口与 DEX 中的 `kotlin/jvm/internal/Intrinsics`；真实 Issue #13 源码包已通过本地 `parse_upload` 验证生成 `com-rearlight-unlock` 1.0.6（7）、`scope=["android"]`（随后在第 12 条修正为 `["system"]`）、入口 `com.chatnotify.compat.XposedPluginAdapter`。
+
+
+## 12. 自助发布把系统框架作用域写成 Android 系统，更新日志混入隐藏注释
+
+- 现象：Issue #13 自动发布后，模块详情页显示作用域「Android 系统（android）」，而不是来源声明的「系统框架」；同时 Issue 正文里用于触发编辑的隐藏注释 `<!-- Kotlin 构建器回归 -->` 被写进了 `updateLog`。
+- 根因：`publish_module.py` 直接透传 Xposed 清单 `xposed_scope` 的 `android`；仓库和宿主以 `system` 代表系统框架进程（`ScopeLabels.kt` 对 `system` 映射「系统框架」，`HookEntry` 也以 `system` 加载插件），传入 `android` 会被宿主当成普通应用「Android 系统」且无法匹配作用域；`normalize_changelog` 只按行分条，没有过滤 HTML 注释。
+- 修复：`publish_module.py` 新增 `normalize_scope_meta`，在解析 module.json/APK 后统一把 `android`/`System` 归一为 `system` 并同步归一 `scopeNames` 键、去重；`normalize_changelog` 先剔除所有 `<!-- ... -->` 注释再规范分条。已发布测试包重新打包为 `1.0.6（8）`，修正 `scope=["system"]`、清理被污染的更新日志并回读线上索引校验。
+- 回归门禁：`verify_source_builder.py` 必须验证 Kotlin Xposed 构建结果为 `scope=["system"]`、`android`/`System` 与 `scopeNames` 归一，以及隐藏注释不会进入 `updateLog`；发布后回读 `modules.json` 与模块包确认 `scope` 为 `["system"]` 且日志只含正式条目。

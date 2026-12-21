@@ -66,6 +66,7 @@ def issue_section(body: str, heading: str) -> str:
 
 
 def normalize_changelog(text: str) -> str:
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
     lines: list[str] = []
     for raw in text.splitlines():
         line = raw.strip()
@@ -77,6 +78,35 @@ def normalize_changelog(text: str) -> str:
         if line:
             lines.append(line)
     return "\n".join(f"{index}. {line}" for index, line in enumerate(lines, 1))
+
+
+def normalize_scope_value(value: str) -> str:
+    value = value.strip()
+    return "system" if value.lower() in ("android", "system") else value
+
+
+def normalize_scope_meta(meta: dict[str, Any]) -> None:
+    """仓库规范用 system 代表系统框架；Xposed 清单里的 android 是同一进程，不能原样入库。"""
+    scope = meta.get("scope")
+    if isinstance(scope, list):
+        normalized: list[str] = []
+        for item in scope:
+            if not isinstance(item, str):
+                continue
+            value = normalize_scope_value(item)
+            if value and value not in normalized:
+                normalized.append(value)
+        meta["scope"] = normalized
+    names = meta.get("scopeNames")
+    if isinstance(names, dict):
+        normalized_names: dict[str, Any] = {}
+        for key, value in names.items():
+            if not isinstance(key, str):
+                continue
+            normalized_key = normalize_scope_value(key)
+            if normalized_key and normalized_key not in normalized_names:
+                normalized_names[normalized_key] = value
+        meta["scopeNames"] = normalized_names
 
 
 def parse_list(text: str) -> list[str]:
@@ -283,6 +313,7 @@ def parse_module_files(meta_bytes: bytes, dex: bytes) -> tuple[dict[str, Any], b
     if not isinstance(meta, dict):
         raise PublishError("module.json 顶层必须是对象")
     validate_meta(meta)
+    normalize_scope_meta(meta)
     return meta, dex
 
 
@@ -596,6 +627,7 @@ def apk_to_package(apk_bytes: bytes) -> tuple[dict[str, Any], bytes]:
     meta.setdefault("devices", [])
     meta.setdefault("scopeVersions", [])
     validate_meta(meta)
+    normalize_scope_meta(meta)
     return meta, dex
 
 

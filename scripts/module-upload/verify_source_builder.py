@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import io
+import json
 import zipfile
 
 import publish_module as pm
@@ -85,7 +86,7 @@ class DemoActivity : ComponentActivity()
     assert meta["id"] == "com-example-kotlinhook", meta
     assert meta["name"] == "Kotlin 测试", meta
     assert meta["version"] == "2.3.4" and meta["versionCode"] == 12, meta
-    assert meta["scope"] == ["android"], meta
+    assert meta["scope"] == ["system"], meta
     assert meta["entry"] == "com.chatnotify.compat.XposedPluginAdapter", meta
     assert b"DemoHook" in dex and b"XposedPluginAdapter" in dex
     assert b"kotlin/jvm/internal/Intrinsics" in dex, "Kotlin 运行时未打包进 DEX"
@@ -151,8 +152,28 @@ public class JavaHook implements IXposedHookLoadPackage {
     assert b"JavaHook" in dex and b"XposedPluginAdapter" in dex
 
 
+def check_scope_and_changelog_normalization() -> None:
+    meta = {
+        "id": "com-example-scope",
+        "name": "作用域测试",
+        "version": "1.0.0",
+        "versionCode": 1,
+        "entry": "com.example.ScopePlugin",
+        "scope": ["android", "System", "com.android.systemui"],
+        "scopeNames": {"android": "系统框架", "com.android.systemui": "系统界面"},
+    }
+    parsed, _ = pm.parse_module_files(
+        json.dumps(meta, ensure_ascii=False).encode("utf-8"), b"dex\n035\x00"
+    )
+    assert parsed["scope"] == ["system", "com.android.systemui"], parsed
+    assert parsed["scopeNames"] == {"system": "系统框架", "com.android.systemui": "系统界面"}, parsed
+    assert pm.normalize_changelog("首个版本\n\n<!-- 隐藏校验注释 -->") == "1. 首个版本"
+    assert pm.normalize_changelog("<!-- 多行\n注释 -->\n1. 修复作用域") == "1. 修复作用域"
+
+
 if __name__ == "__main__":
     check_xposed_kotlin()
     check_native_kotlin()
     check_java_xposed()
-    print("源码构建器校验通过：Kotlin Xposed、Kotlin 原生插件、Java Xposed")
+    check_scope_and_changelog_normalization()
+    print("源码构建器校验通过：Kotlin Xposed、Kotlin 原生插件、Java Xposed、作用域与日志规范化")

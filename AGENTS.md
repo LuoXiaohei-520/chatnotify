@@ -81,3 +81,10 @@
 - Kotlin 模块必须打包 `kotlin-stdlib` 进最终 DEX（宿主 R8 混淆后不能依赖父 ClassLoader 的 Kotlin 运行时）；Xposed 入口支持 `class` 无参构造与 Kotlin `object` 的 `INSTANCE` 单例，兼容 `assets/xposed_init`、`IXposedHookLoadPackage` 的 Kotlin 冒号写法以及 Gradle Kotlin DSL 的 `namespace`/`versionCode`/`versionName`。
 - 完整 Android 工程里与 Hook 无关的 UI 源码（例如 Compose `MainActivity`）不进入源码构建闭包；只编译入口类及其传递依赖，并自动生成最小 `BuildConfig`。Xposed 兼容层必须提供 `XposedBridge.hookMethod`、`XposedHelpers.findMethodExact`、`callMethod`、字段读写等常用反射 API，不能留空实现。
 - 回归门禁：`scripts/module-upload/verify_source_builder.py` 在 `module-upload.yml` 每次运行前必须通过，覆盖 Kotlin Xposed、Kotlin 原生 `ChatNotifyPlugin` 与 Java Xposed 三种构建；改动构建器后必须本地用 `build_source_package` 验证真实 Kotlin 源码包并检查 DEX 含入口类与 `kotlin/jvm/internal/Intrinsics`。
+
+## 12. 系统框架作用域必须归一为 `system`，更新日志不能收录隐藏注释
+
+- Xposed/LSPosed 清单里的范围包名 `android` 在宿主模块仓库中对应 `system`（系统框架），发布脚本必须在入库前把 `android`（大小写不敏感）归一为 `system`，禁止把 `android` 原样写入 `module.json` 和 `modules.json`；否则宿主会将它显示成「Android 系统（android）」且插件不会注入系统框架进程。
+- `scopeNames` 中指向 `android` 的键必须同步归一为 `system`，其余包名保持原样并去重。
+- GitHub Issue 中用于触发编辑的 `<!-- ... -->` 隐藏注释、HTML 注释不得进入 `updateLog`；`normalize_changelog` 必须先剔除全部 HTML 注释再分条规范为「1. …」。
+- 回归门禁：`scripts/module-upload/verify_source_builder.py` 必须覆盖 `android`/`System` → `system` 与 `scopeNames` 键归一，以及隐藏注释剔除；真实 Issue #13 源码包重新解析后必须得到 `scope: ["system"]`。
