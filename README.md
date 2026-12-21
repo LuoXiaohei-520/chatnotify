@@ -1,6 +1,6 @@
 # 对话通知
 
-LSPosed 模块：在 OriginOS 的系统界面上，把第三方社交应用的通知统一改写为 OriginOS 对话样式（头像、通知图标、标题、正文），遵循 vivo 开发者文档标准规范。
+LSPosed 模块：在 OriginOS 的系统界面上，把第三方社交应用的通知统一改写为 OriginOS 对话样式（头像、通知图标、标题、正文），遵循 vivo 开发者文档标准规范；另有扩展模块，可为用户提供丰富的功能扩展服务
 
 `io.github.luoxiaohei_520.chatnotify` · 2.24.2 正式版 · 界面与动效基于 COUI
 
@@ -12,9 +12,9 @@ LSPosed 模块：在 OriginOS 的系统界面上，把第三方社交应用的�
 - GitHub 发布页：<https://github.com/LuoXiaohei-520/chatnotify/releases>
 - Gitee 发布页：<https://gitee.com/LuoXiaohei520/originosduihuayangshitongzhi/releases>
 
-安装前请确认已装 LSPosed，模块作用域勾选「系统界面」（`com.android.systemui`）。
+安装前请确认已装 LSPosed，模块作用域勾选「系统界面」（`没有任何的`）。
 
-## 2.24.2 更新日志
+##2.24.2更新日期
 
 1.适配 OriginOS 7悬浮液态底栏，可以跟随系统界面质感三档调节变化而变化，不习惯的可以去关于→页面效果与反馈→首页底栏去切换底栏；
 2.修复对话头像更换之后无法应用到通知中心上的问题；
@@ -42,7 +42,7 @@ LSPosed 模块：在 OriginOS 的系统界面上，把第三方社交应用的�
 ## 环境要求
 
 - Android 16 / OriginOS 7（其余版本未验证）
-- LSPosed，作用域：`com.android.systemui`
+- LSPosed，作用域：`没有任何的`
 - 模块包名：`io.github.luoxiaohei_520.chatnotify`
 
 ## 安装
