@@ -1,4 +1,3 @@
-# trigger workflow
 name: sync-compat-fix
 
 on:
@@ -14,106 +13,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Patch helpers and verify script
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          p = Path('scripts/module-upload/publish_module.py')
-          s = p.read_text()
-          old = '''    public static Method findMethodExact(
-            String className, ClassLoader classLoader, String methodName, Object... parameterTypes) {
-        return findMethodExact(findClass(className, classLoader), methodName, parameterTypes);
-    }
-'''
-          new = '''    public static Method findMethodExact(
-            String className, ClassLoader classLoader, String methodName, Object... parameterTypes) {
-        Class<?> clazz;
-        try {
-            clazz = findClass(className, classLoader);
-        } catch (Throwable error) {
-            CompatRuntime.log("未找到类 " + className);
-            throw error;
-        }
-        Method method = findMethod(clazz, methodName, classTypes(parameterTypes));
-        if (method == null) {
-            CompatRuntime.log("未找到方法 " + className + "#" + methodName);
-            throw new NoSuchMethodError(className + "#" + methodName);
-        }
-        return method;
-    }
-'''
-          assert old in s
-          s = s.replace(old, new, 1)
-          old = '''    public static Method findMethodExact(
-            Class<?> clazz, String methodName, Object... parameterTypes) {
-        Method method = findMethod(clazz, methodName, parameterTypes(parameterTypes));
-        if (method == null) throw new NoSuchMethodError(clazz.getName() + "#" + methodName);
-        return method;
-    }
-'''
-          new = '''    public static Method findMethodExact(
-            Class<?> clazz, String methodName, Object... parameterTypes) {
-        Method method = findMethod(clazz, methodName, classTypes(parameterTypes));
-        if (method == null) throw new NoSuchMethodError(clazz.getName() + "#" + methodName);
-        return method;
-    }
-'''
-          assert old in s
-          s = s.replace(old, new, 1)
-          old = '''    private static Class<?>[] parameterTypes(Object[] values) {
-        Class<?>[] types = new Class<?>[values.length - 1];
-        for (int i = 0; i < types.length; i++) {
-            if (!(values[i] instanceof Class)) {
-                throw new IllegalArgumentException("parameter type must be Class");
-            }
-            types[i] = (Class<?>) values[i];
-        }
-        return types;
-    }
-'''
-          new = '''    private static Class<?>[] parameterTypes(Object[] values) {
-        // findAndHookMethod/findAndHookConstructor 的最后一项是回调，需要排除。
-        Class<?>[] types = new Class<?>[values.length - 1];
-        for (int i = 0; i < types.length; i++) {
-            if (!(values[i] instanceof Class)) {
-                throw new IllegalArgumentException("parameter type must be Class");
-            }
-            types[i] = (Class<?>) values[i];
-        }
-        return types;
-    }
-
-    private static Class<?>[] classTypes(Object[] values) {
-        // findMethodExact 的参数类型列表没有末尾回调，不能漏掉最后一项。
-        Class<?>[] types = new Class<?>[values.length];
-        for (int i = 0; i < types.length; i++) {
-            if (!(values[i] instanceof Class)) {
-                throw new IllegalArgumentException("parameter type must be Class");
-            }
-            types[i] = (Class<?>) values[i];
-        }
-        return types;
-    }
-'''
-          assert old in s
-          s = s.replace(old, new, 1)
-          p.write_text(s)
-          v = Path('scripts/module-upload/verify_source_builder.py')
-          t = v.read_text()
-          old = '''    assert "value.deoptimize(" in pm.COMPAT_RUNTIME_JAVA, "扩展适配器未对目标方法去优化"
-    assert 'CompatRuntime.log("扩展适配器异常' in pm.XPOSED_BRIDGE_JAVA, "扩展适配器异常未转发宿主调试日志"
-'''
-          new = '''    assert "value.deoptimize(" in pm.COMPAT_RUNTIME_JAVA, "扩展适配器未对目标方法去优化"
-    assert 'CompatRuntime.log("扩展适配器异常' in pm.XPOSED_BRIDGE_JAVA, "扩展适配器异常未转发宿主调试日志"
-    assert "findMethod(clazz, methodName, classTypes(parameterTypes))" in pm.XPOSED_HELPERS_JAVA, "findMethodExact 参数类型解析错误"
-    assert "new Class<?>[values.length]" in pm.XPOSED_HELPERS_JAVA, "classTypes 不能丢弃最后一个参数类型"
-'''
-          assert old in t
-          t = t.replace(old, new, 1)
-          v.write_text(t)
-          PY
-      - name: Commit changes
-        run: |
+      - name: Apply compat patch
+        run: echo 'ZnJvbSBwYXRobGliIGltcG9ydCBQYXRoCgpwID0gUGF0aCgnc2NyaXB0cy9tb2R1bGUtdXBsb2FkL3B1Ymxpc2hfbW9kdWxlLnB5JykKcyA9IHAucmVhZF90ZXh0KCkKb2xkID0gJycnICAgIHB1YmxpYyBzdGF0aWMgTWV0aG9kIGZpbmRNZXRob2RFeGFjdCgKICAgICAgICAgICAgU3RyaW5nIGNsYXNzTmFtZSwgQ2xhc3NMb2FkZXIgY2xhc3NMb2FkZXIsIFN0cmluZyBtZXRob2ROYW1lLCBPYmplY3QuLi4gcGFyYW1ldGVyVHlwZXMpIHsKICAgICAgICByZXR1cm4gZmluZE1ldGhvZEV4YWN0KGZpbmRDbGFzcyhjbGFzc05hbWUsIGNsYXNzTG9hZGVyKSwgbWV0aG9kTmFtZSwgcGFyYW1ldGVyVHlwZXMpOwogICAgfQonJycKbmV3ID0gJycnICAgIHB1YmxpYyBzdGF0aWMgTWV0aG9kIGZpbmRNZXRob2RFeGFjdCgKICAgICAgICAgICAgU3RyaW5nIGNsYXNzTmFtZSwgQ2xhc3NMb2FkZXIgY2xhc3NMb2FkZXIsIFN0cmluZyBtZXRob2ROYW1lLCBPYmplY3QuLi4gcGFyYW1ldGVyVHlwZXMpIHsKICAgICAgICBDbGFzczw/PiBjbGF6ejsKICAgICAgICB0cnkgewogICAgICAgICAgICBjbGF6eiA9IGZpbmRDbGFzcyhjbGFzc05hbWUsIGNsYXNzTG9hZGVyKTsKICAgICAgICB9IGNhdGNoIChUaHJvd2FibGUgZXJyb3IpIHsKICAgICAgICAgICAgQ29tcGF0UnVudGltZS5sb2coIuacquaJvuWIsOexuyAiICsgY2xhc3NOYW1lKTsKICAgICAgICAgICAgdGhyb3cgZXJyb3I7CiAgICAgICAgfQogICAgICAgIE1ldGhvZCBtZXRob2QgPSBmaW5kTWV0aG9kKGNsYXp6LCBtZXRob2ROYW1lLCBjbGFzc1R5cGVzKHBhcmFtZXRlclR5cGVzKSk7CiAgICAgICAgaWYgKG1ldGhvZCA9PSBudWxsKSB7CiAgICAgICAgICAgIENvbXBhdFJ1bnRpbWUubG9nKCLmnKrmib7liLDmlrnms5UgIiArIGNsYXNzTmFtZSArICIjIiArIG1ldGhvZE5hbWUpOwogICAgICAgICAgICB0aHJvdyBuZXcgTm9TdWNoTWV0aG9kRXJyb3IoY2xhc3NOYW1lICsgIiMiICsgbWV0aG9kTmFtZSk7CiAgICAgICAgfQogICAgICAgIHJldHVybiBtZXRob2Q7CiAgICB9CicnJwphc3NlcnQgb2xkIGluIHMKcyA9IHMucmVwbGFjZShvbGQsIG5ldywgMSkKb2xkID0gJycnICAgIHB1YmxpYyBzdGF0aWMgTWV0aG9kIGZpbmRNZXRob2RFeGFjdCgKICAgICAgICAgICAgQ2xhc3M8Pz4gY2xhenosIFN0cmluZyBtZXRob2ROYW1lLCBPYmplY3QuLi4gcGFyYW1ldGVyVHlwZXMpIHsKICAgICAgICBNZXRob2QgbWV0aG9kID0gZmluZE1ldGhvZChjbGF6eiwgbWV0aG9kTmFtZSwgcGFyYW1ldGVyVHlwZXMocGFyYW1ldGVyVHlwZXMpKTsKICAgICAgICBpZiAobWV0aG9kID09IG51bGwpIHRocm93IG5ldyBOb1N1Y2hNZXRob2RFcnJvcihjbGF6ei5nZXROYW1lKCkgKyAiIyIgKyBtZXRob2ROYW1lKTsKICAgICAgICByZXR1cm4gbWV0aG9kOwogICAgfQonJycKbmV3ID0gJycnICAgIHB1YmxpYyBzdGF0aWMgTWV0aG9kIGZpbmRNZXRob2RFeGFjdCgKICAgICAgICAgICAgQ2xhc3M8Pz4gY2xhenosIFN0cmluZyBtZXRob2ROYW1lLCBPYmplY3QuLi4gcGFyYW1ldGVyVHlwZXMpIHsKICAgICAgICBNZXRob2QgbWV0aG9kID0gZmluZE1ldGhvZChjbGF6eiwgbWV0aG9kTmFtZSwgY2xhc3NUeXBlcyhwYXJhbWV0ZXJUeXBlcykpOwogICAgICAgIGlmIChtZXRob2QgPT0gbnVsbCkgdGhyb3cgbmV3IE5vU3VjaE1ldGhvZEVycm9yKGNsYXp6LmdldE5hbWUoKSArICIjIiArIG1ldGhvZE5hbWUpOwogICAgICAgIHJldHVybiBtZXRob2Q7CiAgICB9CicnJwphc3NlcnQgb2xkIGluIHMKcyA9IHMucmVwbGFjZShvbGQsIG5ldywgMSkKb2xkID0gJycnICAgIHByaXZhdGUgc3RhdGljIENsYXNzPD8+W10gcGFyYW1ldGVyVHlwZXMoT2JqZWN0W10gdmFsdWVzKSB7CiAgICAgICAgQ2xhc3M8Pz5bXSB0eXBlcyA9IG5ldyBDbGFzczw/Plt2YWx1ZXMubGVuZ3RoIC0gMV07CiAgICAgICAgZm9yIChpbnQgaSA9IDA7IGkgPCB0eXBlcy5sZW5ndGg7IGkrKykgewogICAgICAgICAgICBpZiAoISh2YWx1ZXNbaV0gaW5zdGFuY2VvZiBDbGFzcykpIHsKICAgICAgICAgICAgICAgIHRocm93IG5ldyBJbGxlZ2FsQXJndW1lbnRFeGNlcHRpb24oInBhcmFtZXRlciB0eXBlIG11c3QgYmUgQ2xhc3MiKTsKICAgICAgICAgICAgfQogICAgICAgICAgICB0eXBlc1tpXSA9IChDbGFzczw/PikgdmFsdWVzW2ldOwogICAgICAgIH0KICAgICAgICByZXR1cm4gdHlwZXM7CiAgICB9CicnJwpuZXcgPSAnJycgICAgcHJpdmF0ZSBzdGF0aWMgQ2xhc3M8Pz5bXSBwYXJhbWV0ZXJUeXBlcyhPYmplY3RbXSB2YWx1ZXMpIHsKICAgICAgICAvLyBmaW5kQW5kSG9va01ldGhvZC9maW5kQW5kSG9va0NvbnN0cnVjdG9yIOeahOacgOWQjuS4gOmhueaYr+Wbnuiwg++8jOmcgOimgeaOkumZpOOAggogICAgICAgIENsYXNzPD8+W10gdHlwZXMgPSBuZXcgQ2xhc3M8Pz5bdmFsdWVzLmxlbmd0aCAtIDFdOwogICAgICAgIGZvciAoaW50IGkgPSAwOyBpIDwgdHlwZXMubGVuZ3RoOyBpKyspIHsKICAgICAgICAgICAgaWYgKCEodmFsdWVzW2ldIGluc3RhbmNlb2YgQ2xhc3MpKSB7CiAgICAgICAgICAgICAgICB0aHJvdyBuZXcgSWxsZWdhbEFyZ3VtZW50RXhjZXB0aW9uKCJwYXJhbWV0ZXIgdHlwZSBtdXN0IGJlIENsYXNzIik7CiAgICAgICAgICAgIH0KICAgICAgICAgICAgdHlwZXNbaV0gPSAoQ2xhc3M8Pz4pIHZhbHVlc1tpXTsKICAgICAgICB9CiAgICAgICAgcmV0dXJuIHR5cGVzOwogICAgfQoKICAgIHByaXZhdGUgc3RhdGljIENsYXNzPD8+W10gY2xhc3NUeXBlcyhPYmplY3RbXSB2YWx1ZXMpIHsKICAgICAgICAvLyBmaW5kTWV0aG9kRXhhY3Qg55qE5Y+C5pWw57G75Z6L5YiX6KGo5rKh5pyJ5pyr5bC+5Zue6LCD77yM5LiN6IO95ryP5o6J5pyA5ZCO5LiA6aG544CCCiAgICAgICAgQ2xhc3M8Pz5bXSB0eXBlcyA9IG5ldyBDbGFzczw/Plt2YWx1ZXMubGVuZ3RoXTsKICAgICAgICBmb3IgKGludCBpID0gMDsgaSA8IHR5cGVzLmxlbmd0aDsgaSsrKSB7CiAgICAgICAgICAgIGlmICghKHZhbHVlc1tpXSBpbnN0YW5jZW9mIENsYXNzKSkgewogICAgICAgICAgICAgICAgdGhyb3cgbmV3IElsbGVnYWxBcmd1bWVudEV4Y2VwdGlvbigicGFyYW1ldGVyIHR5cGUgbXVzdCBiZSBDbGFzcyIpOwogICAgICAgICAgICB9CiAgICAgICAgICAgIHR5cGVzW2ldID0gKENsYXNzPD8+KSB2YWx1ZXNbaV07CiAgICAgICAgfQogICAgICAgIHJldHVybiB0eXBlczsKICAgIH0KJycnCmFzc2VydCBvbGQgaW4gcwpzID0gcy5yZXBsYWNlKG9sZCwgbmV3LCAxKQpwLndyaXRlX3RleHQocykKCnYgPSBQYXRoKCdzY3JpcHRzL21vZHVsZS11cGxvYWQvdmVyaWZ5X3NvdXJjZV9idWlsZGVyLnB5JykKdCA9IHYucmVhZF90ZXh0KCkKb2xkID0gJycnICAgIGFzc2VydCAidmFsdWUuZGVvcHRpbWl6ZSgiIGluIHBtLkNPTVBBVF9SVU5USU1FX0pBVkEsICLmianlsZXpgILphY3lmajmnKrlr7nnm67moIfmlrnms5XljrvkvJjljJYiCiAgICBhc3NlcnQgJ0NvbXBhdFJ1bnRpbWUubG9nKCLmianlsZXpgILphY3lmajlvILluLgnIGluIHBtLlhQT1NFRF9CUklER0VfSkFWQSwgIuaJqeWxlemAgumFjeWZqOW8guW4uOacqui9rOWPkeWuv+S4u+iwg+ivleaXpeW/lyIKJycnCm5ldyA9ICcnJyAgICBhc3NlcnQgInZhbHVlLmRlb3B0aW1pemUoIiBpbiBwbS5DT01QQVRfUlVOVElNRV9KQVZBLCAi5omp5bGV6YCC6YWN5Zmo5pyq5a+555uu5qCH5pa55rOV5Y675LyY5YyWIgogICAgYXNzZXJ0ICdDb21wYXRSdW50aW1lLmxvZygi5omp5bGV6YCC6YWN5Zmo5byC5bi4JyBpbiBwbS5YUE9TRURfQlJJREdFX0pBVkEsICLmianlsZXpgILphY3lmajlvILluLjmnKrovazlj5Hlrr/kuLvosIPor5Xml6Xlv5ciCiAgICBhc3NlcnQgImZpbmRNZXRob2QoY2xhenosIG1ldGhvZE5hbWUsIGNsYXNzVHlwZXMocGFyYW1ldGVyVHlwZXMpKSIgaW4gcG0uWFBPU0VEX0hFTFBFUlNfSkFWQSwgImZpbmRNZXRob2RFeGFjdCDlj4LmlbDnsbvlnovop6PmnpDplJnor68iCiAgICBhc3NlcnQgIm5ldyBDbGFzczw/Plt2YWx1ZXMubGVuZ3RoXSIgaW4gcG0uWFBPU0VEX0hFTFBFUlNfSkFWQSwgImNsYXNzVHlwZXMg5LiN6IO95Lii5byD5pyA5ZCO5LiA5Liq5Y+C5pWw57G75Z6LIgonJycKYXNzZXJ0IG9sZCBpbiB0CnQgPSB0LnJlcGxhY2Uob2xkLCBuZXcsIDEpCnYud3JpdGVfdGV4dCh0KQpwcmludCgncGF0Y2hlZCcp' | base64 -d > /tmp/patch.py
+      - run: python3 /tmp/patch.py
+      - run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add scripts/module-upload/publish_module.py scripts/module-upload/verify_source_builder.py
