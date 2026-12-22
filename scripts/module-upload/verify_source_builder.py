@@ -216,12 +216,24 @@ def check_upload_security_scan() -> None:
         "dd if=boot.img of=/dev/block/bootdevice/by-name/boot": "dd 写入设备/分区命令",
         "chattr +i /system/bin/app_process64": "chattr +i 锁定文件命令",
         "chattr -R +ai /system": "chattr +i 锁定文件命令",
+        "cat /dev/zero > /dev/block/bootdevice/by-name/boot": "重定向写入设备/系统分区",
+        "cat /dev/zero > /": "重定向写入设备/系统分区",
+        "cat /dev/zero > /dev/*": "重定向写入设备/系统分区",
+        "echo x>/dev/block/sda": "重定向写入设备/系统分区",
+        "echo c > /proc/sysrq-trigger": "重定向写入设备/系统分区",
     }
     for text, label in destructive_cases.items():
         result = review_scan.local_security_scan(text)
         assert result["destructive"] and result["rejectReasons"], (text, result)
         assert label in result["details"][0] or label in result["rejectReasons"][0], (text, result)
-    assert not review_scan.local_security_scan("dd if=/dev/block/bootdevice/by-name/boot of=/sdcard/boot.img")["destructive"]
+    for safe_text in (
+        "dd if=/dev/block/bootdevice/by-name/boot of=/sdcard/boot.img",
+        "echo ok > /dev/null",
+        "cmd 2>&1",
+        "cat < /dev/block/bootdevice/by-name/boot",
+        "echo log >> /data/local/tmp/log.txt",
+    ):
+        assert not review_scan.local_security_scan(safe_text)["destructive"], safe_text
 
 
 if __name__ == "__main__":

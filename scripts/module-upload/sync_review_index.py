@@ -89,6 +89,7 @@ DESTRUCTIVE_PATTERNS: list[tuple[str, str]] = [
     (r"\bmkfs(?:\.[A-Za-z0-9_]+)?\b", "mkfs 格式化命令"),
     (r"\bdd\s+(?:[^\n;|&]*\s)?(?:of=\s*['\"]?/(?:dev/(?:block|mapper|disk)\S*|(?:data|system|vendor|boot|metadata|persist)(?:/\S*)?)|if=/dev/(?:zero|random|urandom)\b)", "dd 写入设备/分区命令"),
     (r"\bchattr\s+(?:-\S+\s+)*\+[A-Za-z]*i[A-Za-z]*\b", "chattr +i 锁定文件命令"),
+    (r"(?<![<>=!-])\d*>{1,2}\|?\s*['\"]?/(?:dev/(?:\*|(?:block|mapper|disk|mtdblock|mtd|nand|loop|sd[a-z][A-Za-z0-9]*|mmcblk[A-Za-z0-9]*|mem|kmem|port)(?:/|\b))|(?:system_root|system_ext|system|vendor_dlkm|vendor|product|odm_dlkm|odm|boot|metadata|persist|by-name)(?:/|\b)|data/system(?:/|\b)|proc/sysrq-trigger\b)|\b(?:cat|yes|head|tail|tee|cp)\b[^\n;|&]*?/dev/(?:zero|urandom|random)\b[^\n;|&]*?>{1,2}\|?\s*['\"]?/(?=['\"\s;|&]|$)", "重定向写入设备/系统分区"),
     (r"\bfastboot\s+(?:-w|erase|format)\b", "fastboot 清空/格式化命令"),
     (r"\bwipe\s+(?:data|userdata|cache|metadata|all)\b", "wipe 清空数据命令"),
     (r"--wipe_data\b", "--wipe_data 清空数据参数"),
