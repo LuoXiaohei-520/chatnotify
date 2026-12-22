@@ -97,3 +97,10 @@
 - 根因：原模块 `RearLightHook.handleLoadPackage` 首行以 `SYSTEM_PACKAGE = "android"` 判断，宿主按仓库 `scope=["system"]` 加载时 `PluginContext.packageName()` 返回 `system`，适配器原样传给原模块导致直接 `return`；同时宿主 `HookEntry` 的远程配置监听器用 libxposed 上报的自进程包名 `android` 调用 `loadPlugins`，与 `scope=["system"]` 匹配失败，模块启停/更新后不会动态加载；此外 `PluginStore.install` 更新模块时沿用旧 token，而 `killScopes` 明确跳过 `system`，系统框架进程会永远保留旧 DEX 与旧钩子。
 - 修复：`publish_module.py` 的 `XposedPluginAdapter` 在调用原入口前把 `system` 转为 `android`（兼容旧进程传 `android`），仓库元数据继续保留 `system`；宿主 553 的 `HookEntry.loadPlugins` 在系统框架进程内把 `android` 归一为 `system`；`PluginStore.install` 对含 `system` 作用域的已安装模块更换 token，让旧钩子因 token 不匹配失效并触发新插件加载。模块重新打包为 `1.0.6（9）`（DEX 含 `system` → `android` 转换字节码），宿主发布 `2.24.7-dynamic.86`。
 - 回归门禁：`verify_source_builder.py` 必须断言适配器含 `if ("system".equals(packageName)) packageName = "android";` 与 `param.packageName = packageName;`；发布前用 `dexdump` 检查适配器字节码确实将 `system` 转为 `android` 并调用 `handleLoadPackage`；发布后回读 `modules.json`、模块 zip 与宿主动态清单确认 `scope=["system"]`、`versionCode=9`、`size`/`md5`/`sha256` 一致。系统框架作用域依赖重启加载新 HookEntry，更新宿主与模块后需重启设备一次，后续模块更新由新 token 热重载。
+
+## 14. iQOO 后置光效模块已加载但完全不生效：findMethodExact 丢弃末尾参数类型
+
+- 现象：LSPosed 日志显示 system_server 已执行 onSystemServerStarting，多个进程配置就绪插件数=7，扩展模块也已开始加载，但后置音乐/散热风扇光效完全不生效，且日志里没有任何模块异常。
+- 根因：`publish_module.py` 的 `XposedHelpers.findMethodExact` 误复用了给 `findAndHookMethod`/`findAndHookConstructor` 准备的 `parameterTypes(values)`，该方法会把最后一项当作 `XC_MethodHook` 回调排除。无参调用因此生成 `new Class<?>[-1]` 抛 `NegativeArraySizeException`，有参调用丢失最后一个参数类型导致匹配失败；`RearLightHook` 又用 `runCatching`/`catch (_: Throwable) {}` 吞掉全部异常，表面上就像“模块加载了但完全不生效”。
+- 修复：新增 `classTypes(values)` 完整保留全部参数类型供 `findMethodExact` 使用；`parameterTypes(values)` 仅保留给末尾带回调的 `findAndHookMethod`/`findAndHookConstructor`。`findMethodExact` 在类或方法缺失时先经 `CompatRuntime.log` 输出「未找到类 ...」「未找到方法 ...」再抛错，避免再次静默。扩展模块 `com-rearlight-unlock` 重打包为 `1.0.7（11）` 并回读线上 `modules.json`、模块 zip 与 DEX 特征。
+- 回归门禁：`verify_source_builder.py` 必须断言 `findMethodExact` 使用 `classTypes(parameterTypes)`，且 `classTypes` 使用 `new Class<?>[values.length]`；构建器改动后必须用 JVM 小测试覆盖 0/1/2/4 参数方法查找及缺失方法诊断日志；真机日志出现「未找到类/未找到方法」时按具体类名与签名核对 ROM 差异，不能静默跳过。

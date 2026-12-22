@@ -26,3 +26,5 @@
 
 12. 系统框架作用域在模块仓库中统一写成 `system`：`publish_module.py` 入库前必须把 Xposed 清单里的 `android`/`System` 归一为 `system` 并同步归一 `scopeNames` 键，禁止原样写成 `android`（否则宿主显示「Android 系统」且无法注入系统框架）；`normalize_changelog` 必须剔除 `<!-- ... -->` 隐藏注释，Issue 编辑触发的注释不能进入 `updateLog`；`verify_source_builder.py` 必须覆盖这两项回归。
 13. 系统框架模块加载包名必须双向对齐：`publish_module.py` 的 `XposedPluginAdapter` 必须把仓库作用域 `system` 转换为原 Xposed 模块使用的 `android` 后再设置 `param.packageName`（否则原模块入口直接 return，Hook 全部不生效），仓库 `scope` 保持 `system`；宿主 `HookEntry.loadPlugins` 在系统框架进程内必须把 libxposed 上报的 `android` 归一为 `system` 再匹配插件；宿主的 `system` 作用域模块更新必须更换 token 使旧钩子失效并触发新 DEX 加载（`killScopes` 不会重启系统框架）。`verify_source_builder.py` 必须校验适配器转换与 `param.packageName` 赋值；修复后必须同步构建发布并回读 DEX 与索引。
+
+14. 兼容层 `XposedHelpers.findMethodExact` 禁止复用会丢弃最后一项的 `parameterTypes`（那是给 `findAndHookMethod`/`findAndHookConstructor` 排除末尾回调的）；必须改用保留全部参数类型的 `classTypes`，找不到类/方法时用 `CompatRuntime.log` 输出「未找到类 ...」「未找到方法 ...」再抛错。`verify_source_builder.py` 必须断言 `findMethodExact` 使用 `classTypes(parameterTypes)` 且 `classTypes` 使用 `new Class<?>[values.length]`；已发生事故：iQOO 后置光效模块无参查找触发 `NegativeArraySizeException` 并被模块静默吞掉，表现为 system_server 已加载但完全不生效。
