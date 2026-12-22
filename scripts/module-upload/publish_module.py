@@ -1660,6 +1660,9 @@ public final class XposedPluginAdapter implements ChatNotifyPlugin {
             }
         } catch (Throwable error) {
             XposedBridge.log(error);
+            if (error instanceof RuntimeException) throw (RuntimeException) error;
+            if (error instanceof Error) throw (Error) error;
+            throw new RuntimeException(error);
         }
     }
 

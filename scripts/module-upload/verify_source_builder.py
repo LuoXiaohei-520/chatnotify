@@ -98,6 +98,7 @@ class DemoActivity : ComponentActivity()
     assert "new Class<?>[values.length]" in pm.XPOSED_HELPERS_JAVA, "classTypes 不能丢弃最后一个参数类型"
     assert "Thread.currentThread().getContextClassLoader()" in pm.XPOSED_HELPERS_JAVA, "findClass 必须回退系统框架线程上下文加载器"
     assert "Class.forName(className, false, candidate)" in pm.XPOSED_HELPERS_JAVA, "findClass 必须逐级尝试候选加载器"
+    assert "throw new RuntimeException(error);" in pm.XPOSED_ADAPTER_JAVA, "模块入口加载失败必须抛回宿主以触发系统框架类加载器重试"
 
 
 def check_native_kotlin() -> None:
