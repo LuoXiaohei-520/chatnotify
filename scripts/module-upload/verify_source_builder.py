@@ -171,9 +171,16 @@ def check_scope_and_changelog_normalization() -> None:
     assert pm.normalize_changelog("<!-- 多行\n注释 -->\n1. 修复作用域") == "1. 修复作用域"
 
 
+def check_adapter_framework_package() -> None:
+    adapter = pm.XPOSED_ADAPTER_JAVA
+    assert 'if ("system".equals(packageName)) packageName = "android";' in adapter, "系统框架作用域必须向 Xposed 模块传入 android"
+    assert "param.packageName = packageName;" in adapter, "适配器必须设置转换后的 packageName"
+
+
 if __name__ == "__main__":
     check_xposed_kotlin()
     check_native_kotlin()
     check_java_xposed()
     check_scope_and_changelog_normalization()
-    print("源码构建器校验通过：Kotlin Xposed、Kotlin 原生插件、Java Xposed、作用域与日志规范化")
+    check_adapter_framework_package()
+    print("源码构建器校验通过：Kotlin Xposed、Kotlin 原生插件、Java Xposed、作用域与日志规范化、框架包名适配")

@@ -88,3 +88,10 @@
 - `scopeNames` 中指向 `android` 的键必须同步归一为 `system`，其余包名保持原样并去重。
 - GitHub Issue 中用于触发编辑的 `<!-- ... -->` 隐藏注释、HTML 注释不得进入 `updateLog`；`normalize_changelog` 必须先剔除全部 HTML 注释再分条规范为「1. …」。
 - 回归门禁：`scripts/module-upload/verify_source_builder.py` 必须覆盖 `android`/`System` → `system` 与 `scopeNames` 键归一，以及隐藏注释剔除；真实 Issue #13 源码包重新解析后必须得到 `scope: ["system"]`。
+
+## 13. 系统框架模块加载必须双向修正包名，宿主刷新与更新必须按 `system` 匹配
+
+- 仓库元数据以 `system` 表示系统框架，但原 Xposed 模块入口通常按标准包名 `android` 判断（如 `RearLightHook` 的 `SYSTEM_PACKAGE = "android"`）；`XposedPluginAdapter` 调用原模块前必须把 `context.packageName()` 的 `system` 转换为 `android`，再设置 `param.packageName`，否则原模块会直接 `return` 不安装任何 Hook。禁止把仓库 `scope` 改回 `android` 来绕过。
+- 宿主 `HookEntry.loadPlugins` 必须把 libxposed 在系统框架进程上报的 `android` 归一为 `system`（仅当 `isSystemServerProcess()`），保证远程配置监听器、模块启停和安装更新触发的动态加载能匹配仓库 `scope=["system"]`；首次加载和重试都沿用归一后的作用域。
+- 宿主更新 `system` 作用域模块时不能沿用旧 token（`killScopes` 不会结束系统框架进程），必须生成新 token 使旧 Hook 的 `hookDisabled()` 生效，再由配置刷新加载新 DEX；其它作用域维持旧 token + 重启作用域的既有逻辑。
+- 回归门禁：`verify_source_builder.py` 必须校验适配器包含 `system` → `android` 转换与 `param.packageName` 赋值；发布后用 `dexdump`/字符串检查确认新 DEX 含转换逻辑，并回读模块索引 `scope=["system"]`、递增 `versionCode`、`size`/`md5` 一致；宿主修复后需重新发版，系统框架需重启一次以加载新版 HookEntry。

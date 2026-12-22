@@ -90,3 +90,10 @@
 - 根因：`publish_module.py` 直接透传 Xposed 清单 `xposed_scope` 的 `android`；仓库和宿主以 `system` 代表系统框架进程（`ScopeLabels.kt` 对 `system` 映射「系统框架」，`HookEntry` 也以 `system` 加载插件），传入 `android` 会被宿主当成普通应用「Android 系统」且无法匹配作用域；`normalize_changelog` 只按行分条，没有过滤 HTML 注释。
 - 修复：`publish_module.py` 新增 `normalize_scope_meta`，在解析 module.json/APK 后统一把 `android`/`System` 归一为 `system` 并同步归一 `scopeNames` 键、去重；`normalize_changelog` 先剔除所有 `<!-- ... -->` 注释再规范分条。已发布测试包重新打包为 `1.0.6（8）`，修正 `scope=["system"]`、清理被污染的更新日志并回读线上索引校验。
 - 回归门禁：`verify_source_builder.py` 必须验证 Kotlin Xposed 构建结果为 `scope=["system"]`、`android`/`System` 与 `scopeNames` 归一，以及隐藏注释不会进入 `updateLog`；发布后回读 `modules.json` 与模块包确认 `scope` 为 `["system"]` 且日志只含正式条目。
+
+## 13. 系统框架模块更新后仍不生效：适配器包名与宿主刷新作用域不匹配
+
+- 现象：模块详情页作用域已显示「系统框架（system）」、索引与模块包版本也已经更新，但启用后音乐与风扇光效仍然完全不生效。
+- 根因：原模块 `RearLightHook.handleLoadPackage` 首行以 `SYSTEM_PACKAGE = "android"` 判断，宿主按仓库 `scope=["system"]` 加载时 `PluginContext.packageName()` 返回 `system`，适配器原样传给原模块导致直接 `return`；同时宿主 `HookEntry` 的远程配置监听器用 libxposed 上报的自进程包名 `android` 调用 `loadPlugins`，与 `scope=["system"]` 匹配失败，模块启停/更新后不会动态加载；此外 `PluginStore.install` 更新模块时沿用旧 token，而 `killScopes` 明确跳过 `system`，系统框架进程会永远保留旧 DEX 与旧钩子。
+- 修复：`publish_module.py` 的 `XposedPluginAdapter` 在调用原入口前把 `system` 转为 `android`（兼容旧进程传 `android`），仓库元数据继续保留 `system`；宿主 553 的 `HookEntry.loadPlugins` 在系统框架进程内把 `android` 归一为 `system`；`PluginStore.install` 对含 `system` 作用域的已安装模块更换 token，让旧钩子因 token 不匹配失效并触发新插件加载。模块重新打包为 `1.0.6（9）`（DEX 含 `system` → `android` 转换字节码），宿主发布 `2.24.7-dynamic.86`。
+- 回归门禁：`verify_source_builder.py` 必须断言适配器含 `if ("system".equals(packageName)) packageName = "android";` 与 `param.packageName = packageName;`；发布前用 `dexdump` 检查适配器字节码确实将 `system` 转为 `android` 并调用 `handleLoadPackage`；发布后回读 `modules.json`、模块 zip 与宿主动态清单确认 `scope=["system"]`、`versionCode=9`、`size`/`md5`/`sha256` 一致。系统框架作用域依赖重启加载新 HookEntry，更新宿主与模块后需重启设备一次，后续模块更新由新 token 热重载。

@@ -1572,9 +1572,12 @@ public final class XposedPluginAdapter implements ChatNotifyPlugin {
                 instance = singleton.get(null);
             }
             if (instance instanceof IXposedHookLoadPackage) {
+                String packageName = context.packageName();
+                // 宿主仓库用 system 代表系统框架，Xposed 模块仍按标准包名 android 判断。
+                if ("system".equals(packageName)) packageName = "android";
                 XC_LoadPackage.LoadPackageParam param = new XC_LoadPackage.LoadPackageParam();
-                param.packageName = context.packageName();
-                param.processName = processName(context.packageName());
+                param.packageName = packageName;
+                param.processName = processName(packageName);
                 param.classLoader = context.targetClassLoader();
                 param.isFirstApplication = true;
                 ((IXposedHookLoadPackage) instance).handleLoadPackage(param);
