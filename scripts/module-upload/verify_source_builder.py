@@ -94,6 +94,8 @@ class DemoActivity : ComponentActivity()
     assert b"kotlin/jvm/internal/Intrinsics" in dex, "Kotlin 运行时未打包进 DEX"
     assert "value.deoptimize(" in pm.COMPAT_RUNTIME_JAVA, "扩展适配器未对目标方法去优化"
     assert 'CompatRuntime.log("扩展适配器异常' in pm.XPOSED_BRIDGE_JAVA, "扩展适配器异常未转发宿主调试日志"
+    assert "findMethod(clazz, methodName, classTypes(parameterTypes))" in pm.XPOSED_HELPERS_JAVA, "findMethodExact 参数类型解析错误"
+    assert "new Class<?>[values.length]" in pm.XPOSED_HELPERS_JAVA, "classTypes 不能丢弃最后一个参数类型"
 
 
 def check_native_kotlin() -> None:

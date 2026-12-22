@@ -1217,7 +1217,19 @@ public final class XposedHelpers {
 
     public static Method findMethodExact(
             String className, ClassLoader classLoader, String methodName, Object... parameterTypes) {
-        return findMethodExact(findClass(className, classLoader), methodName, parameterTypes);
+        Class<?> clazz;
+        try {
+            clazz = findClass(className, classLoader);
+        } catch (Throwable error) {
+            CompatRuntime.log("未找到类 " + className);
+            throw error;
+        }
+        Method method = findMethod(clazz, methodName, classTypes(parameterTypes));
+        if (method == null) {
+            CompatRuntime.log("未找到方法 " + className + "#" + methodName);
+            throw new NoSuchMethodError(className + "#" + methodName);
+        }
+        return method;
     }
 
     public static Method findMethodExactIfExists(
@@ -1238,7 +1250,7 @@ public final class XposedHelpers {
 
     public static Method findMethodExact(
             Class<?> clazz, String methodName, Object... parameterTypes) {
-        Method method = findMethod(clazz, methodName, parameterTypes(parameterTypes));
+        Method method = findMethod(clazz, methodName, classTypes(parameterTypes));
         if (method == null) throw new NoSuchMethodError(clazz.getName() + "#" + methodName);
         return method;
     }
@@ -1573,7 +1585,20 @@ public final class XposedHelpers {
     }
 
     private static Class<?>[] parameterTypes(Object[] values) {
+        // findAndHookMethod/findAndHookConstructor 的最后一项是回调，需要排除。
         Class<?>[] types = new Class<?>[values.length - 1];
+        for (int i = 0; i < types.length; i++) {
+            if (!(values[i] instanceof Class)) {
+                throw new IllegalArgumentException("parameter type must be Class");
+            }
+            types[i] = (Class<?>) values[i];
+        }
+        return types;
+    }
+
+    private static Class<?>[] classTypes(Object[] values) {
+        // findMethodExact 的参数类型列表没有末尾回调，不能漏掉最后一项。
+        Class<?>[] types = new Class<?>[values.length];
         for (int i = 0; i < types.length; i++) {
             if (!(values[i] instanceof Class)) {
                 throw new IllegalArgumentException("parameter type must be Class");
