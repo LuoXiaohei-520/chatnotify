@@ -1167,14 +1167,26 @@ import java.util.Set;
 
 public final class XposedHelpers {
     public static Class<?> findClass(String className, ClassLoader loader) {
-        try {
-            return Class.forName(className, false, loader);
-        } catch (Throwable ignored) {
+        ClassLoader candidate = loader;
+        while (candidate != null) {
             try {
-                return Class.forName(className);
-            } catch (Throwable missing) {
-                throw new NoClassDefFoundError(className);
+                return Class.forName(className, false, candidate);
+            } catch (Throwable ignored) {
             }
+            candidate = candidate.getParent();
+        }
+        candidate = Thread.currentThread().getContextClassLoader();
+        while (candidate != null) {
+            try {
+                return Class.forName(className, false, candidate);
+            } catch (Throwable ignored) {
+            }
+            candidate = candidate.getParent();
+        }
+        try {
+            return Class.forName(className);
+        } catch (Throwable missing) {
+            throw new NoClassDefFoundError(className);
         }
     }
 

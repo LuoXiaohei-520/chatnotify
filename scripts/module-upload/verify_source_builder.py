@@ -96,6 +96,8 @@ class DemoActivity : ComponentActivity()
     assert 'CompatRuntime.log("扩展适配器异常' in pm.XPOSED_BRIDGE_JAVA, "扩展适配器异常未转发宿主调试日志"
     assert "findMethod(clazz, methodName, classTypes(parameterTypes))" in pm.XPOSED_HELPERS_JAVA, "findMethodExact 参数类型解析错误"
     assert "new Class<?>[values.length]" in pm.XPOSED_HELPERS_JAVA, "classTypes 不能丢弃最后一个参数类型"
+    assert "Thread.currentThread().getContextClassLoader()" in pm.XPOSED_HELPERS_JAVA, "findClass 必须回退系统框架线程上下文加载器"
+    assert "Class.forName(className, false, candidate)" in pm.XPOSED_HELPERS_JAVA, "findClass 必须逐级尝试候选加载器"
 
 
 def check_native_kotlin() -> None:

@@ -96,3 +96,9 @@
 - 宿主 `HookEntry.loadPlugins` 必须把 libxposed 在系统框架进程上报的 `android` 归一为 `system`（仅当 `isSystemServerProcess()`），保证远程配置监听器、模块启停和安装更新触发的动态加载能匹配仓库 `scope=["system"]`；首次加载和重试都沿用归一后的作用域。
 - 宿主更新 `system` 作用域模块时不能沿用旧 token（`killScopes` 不会结束系统框架进程），必须生成新 token 使旧 Hook 的 `hookDisabled()` 生效，再由配置刷新加载新 DEX；其它作用域维持旧 token + 重启作用域的既有逻辑。
 - 回归门禁：`verify_source_builder.py` 必须校验适配器包含 `system` → `android` 转换与 `param.packageName` 赋值；发布后用 `dexdump`/字符串检查确认新 DEX 含转换逻辑，并回读模块索引 `scope=["system"]`、递增 `versionCode`、`size`/`md5` 一致；宿主修复后需重新发版，系统框架需重启一次以加载新版 HookEntry。
+
+## 14. 系统框架目标类必须通过系统服务 ClassLoader 解析
+
+- `system_server` 首次触发 `HookEntry.onPackageReady("system", param.getDefaultClassLoader())` 时，包默认 ClassLoader 不是系统服务 ClassLoader，看不到 `/system/framework/vivo-services.jar` 中的 `com.vivo.services.vivolight.*` 等类；模块和兼容层禁止只拿这一个 loader 做 `Class.forName`。
+- `XposedHelpers.findClass` 必须逐级尝试传入 loader 及其父级、`Thread.currentThread().getContextClassLoader()` 及父级，最后再 `Class.forName(className)`；系统框架模块自身也要在入口按候选 loader 解析目标类后再安装 Hook。
+- 回归门禁：`verify_source_builder.py` 必须断言兼容层含线程上下文 loader 回退；系统框架模块发布前用目标固件 dex 跑离线类/方法校验，真机日志不得再出现「未找到类」；宿主后续在 `onPackageReady("system")` 优先使用 `onSystemServerStarting` 保存的 `selfLoader`。
