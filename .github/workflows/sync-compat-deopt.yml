@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Download update archive
-        run: curl -fsSL --retry 5 --retry-delay 3 -o /tmp/builder-sync.zip "https://gitee.com/LuoXiaohei520/chatnotify-modules-beta/raw/tmp-compat-deopt-builder/builder-sync.zip?t=$RANDOM"
+        run: curl -fsSL --retry 5 --retry-delay 3 -o /tmp/builder-sync.zip "https://gitee.com/LuoXiaohei520/chatnotify-modules-beta/raw/6830e59346153541fd0a39c288caf84495be4b28/builder-sync.zip?t=$RANDOM"
       - name: Apply update archive
         run: unzip -o /tmp/builder-sync.zip -d .
       - name: Verify Python syntax
@@ -23,4 +23,4 @@ jobs:
           git add -A
           git diff --cached --quiet || git commit -m "扩展模块兼容层挂钩前去优化并转发宿主调试日志"
           git push
-# trigger
+# trigger 2
