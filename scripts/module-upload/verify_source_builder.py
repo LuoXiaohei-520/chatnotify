@@ -92,6 +92,8 @@ class DemoActivity : ComponentActivity()
     assert meta["entry"] == "com.chatnotify.compat.XposedPluginAdapter", meta
     assert b"DemoHook" in dex and b"XposedPluginAdapter" in dex
     assert b"kotlin/jvm/internal/Intrinsics" in dex, "Kotlin 运行时未打包进 DEX"
+    assert "value.deoptimize(" in pm.COMPAT_RUNTIME_JAVA, "扩展适配器未对目标方法去优化"
+    assert 'CompatRuntime.log("扩展适配器异常' in pm.XPOSED_BRIDGE_JAVA, "扩展适配器异常未转发宿主调试日志"
 
 
 def check_native_kotlin() -> None:

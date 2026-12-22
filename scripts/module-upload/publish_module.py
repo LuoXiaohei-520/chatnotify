@@ -910,6 +910,8 @@ public interface PluginContext {
     ClassLoader hostClassLoader();
     void hook(Method method, PluginHook hook);
     void hook(Constructor<?> constructor, PluginHook hook);
+    void log(String message);
+    boolean deoptimize(java.lang.reflect.Executable method);
     Map<String, Object> settings();
     ParcelFileDescriptor openRemoteFile(String name);
 }
@@ -923,6 +925,7 @@ import com.liquidglass.chatnotify.plugin.PluginContext;
 import com.liquidglass.chatnotify.plugin.PluginHook;
 import de.robv.android.xposed.XC_MethodHook;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Executable;
 import java.lang.reflect.Member;
 import java.lang.reflect.Method;
 
@@ -933,9 +936,26 @@ public final class CompatRuntime {
         context = value;
     }
 
+    public static void log(String message) {
+        final PluginContext value = context;
+        if (value == null || message == null) return;
+        try {
+            value.log(message);
+        } catch (Throwable ignored) {
+        }
+    }
+
     public static void hook(Member member, XC_MethodHook callback) {
         final PluginContext value = context;
         if (value == null || member == null) return;
+        if (member instanceof Executable) {
+            deoptimize(value, (Executable) member);
+            if (member.getDeclaringClass() != null) {
+                for (Method method : member.getDeclaringClass().getDeclaredMethods()) {
+                    deoptimize(value, method);
+                }
+            }
+        }
         PluginHook hook = new PluginHook() {
             @Override
             public Object intercept(PluginChain chain) throws Throwable {
@@ -958,10 +978,24 @@ public final class CompatRuntime {
                 }
             }
         };
-        if (member instanceof Method) {
-            value.hook((Method) member, hook);
-        } else if (member instanceof Constructor) {
-            value.hook((Constructor<?>) member, hook);
+        try {
+            if (member instanceof Method) {
+                value.hook((Method) member, hook);
+            } else if (member instanceof Constructor) {
+                value.hook((Constructor<?>) member, hook);
+            }
+        } catch (Throwable error) {
+            log("挂钩失败 " + member.getDeclaringClass().getName() + "#" + member.getName() + " " + error);
+            if (error instanceof RuntimeException) throw (RuntimeException) error;
+            if (error instanceof Error) throw (Error) error;
+            throw new RuntimeException(error);
+        }
+    }
+
+    private static void deoptimize(PluginContext value, Executable method) {
+        try {
+            value.deoptimize(method);
+        } catch (Throwable ignored) {
         }
     }
 
@@ -1081,6 +1115,7 @@ public final class XposedBridge {
 
     public static void log(Throwable throwable) {
         Log.e(TAG, "hook error", throwable);
+        CompatRuntime.log("扩展适配器异常：" + throwable);
     }
 
     public static XC_MethodHook.Unhook hookMethod(Member member, XC_MethodHook callback) {
