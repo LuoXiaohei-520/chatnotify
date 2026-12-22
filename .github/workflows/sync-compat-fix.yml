@@ -1,0 +1,119 @@
+name: sync-compat-fix
+
+on:
+  push:
+    paths:
+      - .github/workflows/sync-compat-fix.yml
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Patch helpers and verify script
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('scripts/module-upload/publish_module.py')
+          s = p.read_text()
+          old = '''    public static Method findMethodExact(
+            String className, ClassLoader classLoader, String methodName, Object... parameterTypes) {
+        return findMethodExact(findClass(className, classLoader), methodName, parameterTypes);
+    }
+'''
+          new = '''    public static Method findMethodExact(
+            String className, ClassLoader classLoader, String methodName, Object... parameterTypes) {
+        Class<?> clazz;
+        try {
+            clazz = findClass(className, classLoader);
+        } catch (Throwable error) {
+            CompatRuntime.log("未找到类 " + className);
+            throw error;
+        }
+        Method method = findMethod(clazz, methodName, classTypes(parameterTypes));
+        if (method == null) {
+            CompatRuntime.log("未找到方法 " + className + "#" + methodName);
+            throw new NoSuchMethodError(className + "#" + methodName);
+        }
+        return method;
+    }
+'''
+          assert old in s
+          s = s.replace(old, new, 1)
+          old = '''    public static Method findMethodExact(
+            Class<?> clazz, String methodName, Object... parameterTypes) {
+        Method method = findMethod(clazz, methodName, parameterTypes(parameterTypes));
+        if (method == null) throw new NoSuchMethodError(clazz.getName() + "#" + methodName);
+        return method;
+    }
+'''
+          new = '''    public static Method findMethodExact(
+            Class<?> clazz, String methodName, Object... parameterTypes) {
+        Method method = findMethod(clazz, methodName, classTypes(parameterTypes));
+        if (method == null) throw new NoSuchMethodError(clazz.getName() + "#" + methodName);
+        return method;
+    }
+'''
+          assert old in s
+          s = s.replace(old, new, 1)
+          old = '''    private static Class<?>[] parameterTypes(Object[] values) {
+        Class<?>[] types = new Class<?>[values.length - 1];
+        for (int i = 0; i < types.length; i++) {
+            if (!(values[i] instanceof Class)) {
+                throw new IllegalArgumentException("parameter type must be Class");
+            }
+            types[i] = (Class<?>) values[i];
+        }
+        return types;
+    }
+'''
+          new = '''    private static Class<?>[] parameterTypes(Object[] values) {
+        // findAndHookMethod/findAndHookConstructor 的最后一项是回调，需要排除。
+        Class<?>[] types = new Class<?>[values.length - 1];
+        for (int i = 0; i < types.length; i++) {
+            if (!(values[i] instanceof Class)) {
+                throw new IllegalArgumentException("parameter type must be Class");
+            }
+            types[i] = (Class<?>) values[i];
+        }
+        return types;
+    }
+
+    private static Class<?>[] classTypes(Object[] values) {
+        // findMethodExact 的参数类型列表没有末尾回调，不能漏掉最后一项。
+        Class<?>[] types = new Class<?>[values.length];
+        for (int i = 0; i < types.length; i++) {
+            if (!(values[i] instanceof Class)) {
+                throw new IllegalArgumentException("parameter type must be Class");
+            }
+            types[i] = (Class<?>) values[i];
+        }
+        return types;
+    }
+'''
+          assert old in s
+          s = s.replace(old, new, 1)
+          p.write_text(s)
+          v = Path('scripts/module-upload/verify_source_builder.py')
+          t = v.read_text()
+          old = '''    assert "value.deoptimize(" in pm.COMPAT_RUNTIME_JAVA, "扩展适配器未对目标方法去优化"
+    assert 'CompatRuntime.log("扩展适配器异常' in pm.XPOSED_BRIDGE_JAVA, "扩展适配器异常未转发宿主调试日志"
+'''
+          new = '''    assert "value.deoptimize(" in pm.COMPAT_RUNTIME_JAVA, "扩展适配器未对目标方法去优化"
+    assert 'CompatRuntime.log("扩展适配器异常' in pm.XPOSED_BRIDGE_JAVA, "扩展适配器异常未转发宿主调试日志"
+    assert "findMethod(clazz, methodName, classTypes(parameterTypes))" in pm.XPOSED_HELPERS_JAVA, "findMethodExact 参数类型解析错误"
+    assert "new Class<?>[values.length]" in pm.XPOSED_HELPERS_JAVA, "classTypes 不能丢弃最后一个参数类型"
+'''
+          assert old in t
+          t = t.replace(old, new, 1)
+          v.write_text(t)
+          PY
+      - name: Commit changes
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add scripts/module-upload/publish_module.py scripts/module-upload/verify_source_builder.py
+          git diff --cached --quiet || { git commit -m "修复兼容层 findMethodExact 丢弃末尾参数类型的问题"; git push; }
