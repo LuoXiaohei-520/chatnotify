@@ -2,8 +2,6 @@ name: sync chmod security rule
 on:
   push:
     branches: [main]
-    paths:
-      - .github/workflows/sync-chmod-rule-562.yml
 permissions:
   contents: write
 jobs:
