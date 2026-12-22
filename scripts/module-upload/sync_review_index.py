@@ -87,7 +87,8 @@ REJECT_PERMISSION_REASONS = {
 DESTRUCTIVE_PATTERNS: list[tuple[str, str]] = [
     (r"\brm\s+-(?:[A-Za-z]*r[A-Za-z]*f|[A-Za-z]*f[A-Za-z]*r)[A-Za-z]*\s+(?:--no-preserve-root\s+)?(?:['\"]?(?:/\S*|\$[A-Za-z_]\w*(?:/\S*)?|\$\{[A-Za-z_]\w*\}(?:/\S*)?|~(?:/\S*)?)|['\"]?\*)", "rm -rf 绝对路径/变量路径"),
     (r"\bmkfs(?:\.[A-Za-z0-9_]+)?\b", "mkfs 格式化命令"),
-    (r"\bdd\s+if=/dev/(?:zero|random|urandom)\b", "dd 写入设备命令"),
+    (r"\bdd\s+(?:[^\n;|&]*\s)?(?:of=\s*['\"]?/(?:dev/(?:block|mapper|disk)\S*|(?:data|system|vendor|boot|metadata|persist)(?:/\S*)?)|if=/dev/(?:zero|random|urandom)\b)", "dd 写入设备/分区命令"),
+    (r"\bchattr\s+(?:-\S+\s+)*\+[A-Za-z]*i[A-Za-z]*\b", "chattr +i 锁定文件命令"),
     (r"\bfastboot\s+(?:-w|erase|format)\b", "fastboot 清空/格式化命令"),
     (r"\bwipe\s+(?:data|userdata|cache|metadata|all)\b", "wipe 清空数据命令"),
     (r"--wipe_data\b", "--wipe_data 清空数据参数"),
@@ -105,9 +106,12 @@ ROOT_RULES: list[tuple[str, list[str]]] = [
         r"(?<![A-Za-z0-9_])-c(?![A-Za-z0-9_])",
     ]),
     ("宿主 root 桥接入口", [
-        r"\bFanBridgeService\b|\bcom[./]liquidglass[./]chatnotify[./]FanBridge\b|\bfan_rpm_cache\b|\bmodules_(?:refresh|launch|manager)\b",
+        r"\bFanBridgeService\b|\bcom[./]liquidglass[./]chatnotify[./]FanBridge\b",
     ]),
 ]
+
+CONFIG_PROXY_PATTERN = re.compile(r"\bmodules_(?:refresh|launch|manager)\b")
+TRUSTED_CONFIG_PROXY_MODULES = {"originmodifier"}
 
 SCAN_PATTERNS: list[tuple[str, str, list[tuple[str, str]]]] = [
     ("高", "动态加载代码", [
@@ -245,7 +249,18 @@ def collect_scan_text(data: bytes) -> str:
     return "\n".join(parts)
 
 
-def local_security_scan(text: str) -> dict[str, Any]:
+def module_id_from_package(data: bytes) -> str:
+    if not zipfile.is_zipfile(io.BytesIO(data)):
+        return ""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            meta = json.loads(archive.read("module.json").decode("utf-8", "ignore"))
+        return str(meta.get("id") or "")
+    except Exception:
+        return ""
+
+
+def local_security_scan(text: str, module_id: str = "") -> dict[str, Any]:
     details: list[str] = []
     levels: list[str] = []
     reject_reasons: list[str] = []
@@ -257,6 +272,8 @@ def local_security_scan(text: str) -> dict[str, Any]:
     for label, patterns in ROOT_RULES:
         if all(re.search(pattern, text) for pattern in patterns) and label not in root_labels:
             root_labels.append(label)
+    if module_id not in TRUSTED_CONFIG_PROXY_MODULES and CONFIG_PROXY_PATTERN.search(text) and "宿主 root 桥接入口" not in root_labels:
+        root_labels.append("宿主 root 桥接入口")
     for level, category, patterns in SCAN_PATTERNS:
         count = 0
         examples: list[str] = []
@@ -400,7 +417,7 @@ def inspect_issue(body: str, number: int, token: str) -> dict[str, Any]:
             "securitySummary": "",
             "securityDetails": [],
         }
-    security = local_security_scan(collect_scan_text(data))
+    security = local_security_scan(collect_scan_text(data), module_id_from_package(data))
     vt = virustotal_scan(data)
     virus_summary = vt["summary"]
     if not os.environ.get("VIRUSTOTAL_API_KEY", "").strip():

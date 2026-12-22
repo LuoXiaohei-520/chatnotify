@@ -189,23 +189,39 @@ def check_adapter_framework_package() -> None:
 
 def check_upload_security_scan() -> None:
     clean = review_scan.local_security_scan("package com.example.demo; class Demo {}")
-    assert not clean["root"] and not clean["rejectReasons"], clean
+    assert not clean["root"] and not clean["destructive"] and not clean["rejectReasons"], clean
     benign = review_scan.local_security_scan("super user -cool superuser")
     assert not benign["root"], benign
+    fan = review_scan.local_security_scan('Settings.Global.getInt(cr, "fan_rpm_cache", -1)', "iqoo-fan-rpm")
+    assert not fan["root"] and not fan["rejectReasons"], fan
+    official = review_scan.local_security_scan('callProvider(context, "modules_refresh", null)', "originmodifier")
+    assert not official["root"] and not official["rejectReasons"], official
     cases = {
         "su -c id -u": "Root 提权命令（su）",
         "/system/bin/su": "Root 提权命令（su）",
         'arrayOf("su", "-c")': "Root 提权参数组合（su + -c）",
         "com.liquidglass.chatnotify.FanBridgeService": "宿主 root 桥接入口",
         "com/liquidglass/chatnotify/FanBridge": "宿主 root 桥接入口",
-        "fan_rpm_cache": "宿主 root 桥接入口",
-        "modules_refresh": "宿主 root 桥接入口",
     }
     for text, label in cases.items():
         result = review_scan.local_security_scan(text)
         assert result["root"] and result["rejectReasons"], (text, result)
         assert label in result["details"][0] or label in result["rejectReasons"][0], (text, result)
         assert "自动驳回" in result["summary"], (text, result)
+    proxy = review_scan.local_security_scan('callProvider(context, "modules_refresh", null)', "com-example-other")
+    assert proxy["root"] and proxy["rejectReasons"], proxy
+    destructive_cases = {
+        "rm -rf /data/system": "rm -rf 绝对路径/变量路径",
+        "dd if=/dev/zero of=/data/local/tmp/x": "dd 写入设备/分区命令",
+        "dd if=boot.img of=/dev/block/bootdevice/by-name/boot": "dd 写入设备/分区命令",
+        "chattr +i /system/bin/app_process64": "chattr +i 锁定文件命令",
+        "chattr -R +ai /system": "chattr +i 锁定文件命令",
+    }
+    for text, label in destructive_cases.items():
+        result = review_scan.local_security_scan(text)
+        assert result["destructive"] and result["rejectReasons"], (text, result)
+        assert label in result["details"][0] or label in result["rejectReasons"][0], (text, result)
+    assert not review_scan.local_security_scan("dd if=/dev/block/bootdevice/by-name/boot of=/sdcard/boot.img")["destructive"]
 
 
 if __name__ == "__main__":

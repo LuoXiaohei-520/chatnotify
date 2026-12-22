@@ -302,7 +302,7 @@ def main() -> int:
             scan_parts = [scan.collect_scan_text(canonical)]
             if uploaded_raw:
                 scan_parts.insert(0, scan.collect_scan_text(uploaded_raw))
-            security = scan.local_security_scan("\n".join(scan_parts))
+            security = scan.local_security_scan("\n".join(scan_parts), module_id)
             vt = scan.virustotal_scan(canonical)
             reasons: list[str] = []
             if str(vt.get("summary") or "").startswith("发现风险"):

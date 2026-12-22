@@ -144,7 +144,7 @@ def main() -> int:
         raw_package = _STATE.get("raw_package")
         if isinstance(raw_package, bytes) and raw_package:
             scan_parts.insert(0, scan.collect_scan_text(raw_package))
-        security = scan.local_security_scan("\n".join(scan_parts))
+        security = scan.local_security_scan("\n".join(scan_parts), str(meta.get("id") or ""))
         vt = scan.virustotal_scan(canonical)
         reasons: list[str] = []
         vt_risk = str(vt.get("summary") or "").startswith("发现风险")
