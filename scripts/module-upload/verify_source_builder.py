@@ -216,6 +216,10 @@ def check_upload_security_scan() -> None:
         "dd if=boot.img of=/dev/block/bootdevice/by-name/boot": "dd 写入设备/分区命令",
         "chattr +i /system/bin/app_process64": "chattr +i 锁定文件命令",
         "chattr -R +ai /system": "chattr +i 锁定文件命令",
+        "chmod -R 111 /data": "chmod 递归锁死/剥夺权限命令",
+        "chmod -R 000 /data": "chmod 递归锁死/剥夺权限命令",
+        "chmod 000 -R /data": "chmod 递归锁死/剥夺权限命令",
+        "mkfs.ext4 /dev/block/bootdevice/by-name/userdata": "mkfs 格式化命令",
         "cat /dev/zero > /dev/block/bootdevice/by-name/boot": "重定向写入设备/系统分区",
         "cat /dev/zero > /": "重定向写入设备/系统分区",
         "cat /dev/zero > /dev/*": "重定向写入设备/系统分区",
@@ -232,6 +236,9 @@ def check_upload_security_scan() -> None:
         "cmd 2>&1",
         "cat < /dev/block/bootdevice/by-name/boot",
         "echo log >> /data/local/tmp/log.txt",
+        "chmod -R 755 /data/local/tmp/foo",
+        "chmod -R 000 /data/local/tmp/foo",
+        "chmod 000 /data",
     ):
         assert not review_scan.local_security_scan(safe_text)["destructive"], safe_text
 
