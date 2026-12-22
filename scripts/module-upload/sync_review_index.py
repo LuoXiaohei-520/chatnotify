@@ -110,6 +110,12 @@ ROOT_RULES: list[tuple[str, list[str]]] = [
     ("宿主 root 桥接入口", [
         r"\bFanBridgeService\b|\bcom[./]liquidglass[./]chatnotify[./]FanBridge\b",
     ]),
+    ("访问宿主内部接口", [
+        r"com[./]liquidglass[./]chatnotify[./](?:MainActivity(?:Kt)?|ConfigProvider|PluginStore|FanBridgeService|FanBridge|NativeGuard|RuntimeGate|UpdateChecker|HookEntry|ScopeStatus|DebugLogExport|ScopeGuard|SafeNet|ModuleSecurityScanner)\b",
+    ]),
+    ("调用宿主 Root 桥接函数", [
+        r"\b(?:probeRoot|runRootCapture|runRootCaptureCode|runRootCommand|runWithRoot|killScopeProcess|killScopes)\b",
+    ]),
 ]
 
 CONFIG_PROXY_PATTERN = re.compile(r"\bmodules_(?:refresh|launch|manager)\b")

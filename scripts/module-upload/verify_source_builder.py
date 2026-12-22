@@ -179,6 +179,22 @@ def check_scope_and_changelog_normalization() -> None:
     assert parsed["scopeNames"] == {"system": "系统框架", "com.android.systemui": "系统界面"}, parsed
     assert pm.normalize_changelog("首个版本\n\n<!-- 隐藏校验注释 -->") == "1. 首个版本"
     assert pm.normalize_changelog("<!-- 多行\n注释 -->\n1. 修复作用域") == "1. 修复作用域"
+    base = {
+        "id": "com-example-scope",
+        "name": "作用域测试",
+        "version": "1.0.0",
+        "versionCode": 1,
+        "entry": "com.example.ScopePlugin",
+        "scope": ["system", "com.android.systemui"],
+    }
+    pm.validate_meta(base)
+    for bad_scope in ("com.example; rm -rf /", "com.example && id", "com.example/foo", "$(id)", "systemui"):
+        invalid = dict(base, scope=[bad_scope])
+        try:
+            pm.validate_meta(invalid)
+            raise AssertionError(f"非法 scope 未拦截：{bad_scope}")
+        except pm.PublishError:
+            pass
 
 
 def check_adapter_framework_package() -> None:
@@ -202,6 +218,12 @@ def check_upload_security_scan() -> None:
         'arrayOf("su", "-c")': "Root 提权参数组合（su + -c）",
         "com.liquidglass.chatnotify.FanBridgeService": "宿主 root 桥接入口",
         "com/liquidglass/chatnotify/FanBridge": "宿主 root 桥接入口",
+        "com.liquidglass.chatnotify.MainActivity": "访问宿主内部接口",
+        "com/liquidglass/chatnotify/PluginStore": "访问宿主内部接口",
+        "com.liquidglass.chatnotify.RuntimeGate": "访问宿主内部接口",
+        "invoke(probeRoot)": "调用宿主 Root 桥接函数",
+        "runRootCaptureCode(bin, cmd)": "调用宿主 Root 桥接函数",
+        "killScopeProcess(context, name)": "调用宿主 Root 桥接函数",
     }
     for text, label in cases.items():
         result = review_scan.local_security_scan(text)

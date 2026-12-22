@@ -38,6 +38,7 @@ DOWNLOAD_BASE = os.environ.get(
 ).rstrip("/")
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,48}$")
 ENTRY_RE = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$.]*$")
+SCOPE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+$")
 URL_RE = re.compile(r"https?://[^\s<>\"'\)]+")
 MAX_UPLOAD_BYTES = 80 * 1024 * 1024
 MAX_MODULE_BYTES = 20 * 1024 * 1024
@@ -695,7 +696,7 @@ def find_android_jar() -> str:
 def run_build_command(args: list[str], what: str, *, timeout: int = 180) -> subprocess.CompletedProcess[str]:
     try:
         result = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
-    except TimeoutExpired as exc:
+    except subprocess.TimeoutExpired as exc:
         raise PublishError(f"{what}超时") from exc
     except OSError as exc:
         raise PublishError(f"{what}失败：{exc}") from exc
@@ -2004,8 +2005,24 @@ def validate_meta(meta: dict[str, Any]) -> None:
     scope = meta.get("scope", [])
     if not isinstance(scope, list) or any(not isinstance(item, str) or not item.strip() for item in scope):
         raise PublishError("module.json 的 scope 必须是字符串数组")
-    if "scopeNames" in meta and not isinstance(meta["scopeNames"], dict):
-        raise PublishError("module.json 的 scopeNames 必须是对象")
+    for item in scope:
+        normalized = normalize_scope_value(item)
+        if item != item.strip() or len(item) > 255 or (
+            normalized != "system" and not SCOPE_RE.fullmatch(normalized)
+        ):
+            raise PublishError(f"module.json 的 scope 包含非法作用域：{item}")
+    if "scopeNames" in meta:
+        names = meta["scopeNames"]
+        if not isinstance(names, dict):
+            raise PublishError("module.json 的 scopeNames 必须是对象")
+        for key in names:
+            if not isinstance(key, str) or not key.strip():
+                raise PublishError("module.json 的 scopeNames 键必须是非空字符串")
+            normalized = normalize_scope_value(key)
+            if key != key.strip() or len(key) > 255 or (
+                normalized != "system" and not SCOPE_RE.fullmatch(normalized)
+            ):
+                raise PublishError(f"module.json 的 scopeNames 包含非法作用域：{key}")
     if "settings" in meta and not isinstance(meta["settings"], list):
         raise PublishError("module.json 的 settings 必须是数组")
     if "pages" in meta and not isinstance(meta["pages"], list):
