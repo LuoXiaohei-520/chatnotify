@@ -21,6 +21,7 @@ def make_zip(files: dict[str, str]) -> bytes:
 def manifest(extra_manifest: str = "") -> str:
     return f'''<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" {extra_manifest}>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <application android:label="@string/app_name">
         <meta-data android:name="xposeddescription" android:value="@string/xposed_description" />
         <meta-data android:name="xposedscope" android:resource="@array/xposed_scope" />
@@ -87,6 +88,7 @@ class DemoActivity : ComponentActivity()
     assert meta["name"] == "Kotlin 测试", meta
     assert meta["version"] == "2.3.4" and meta["versionCode"] == 12, meta
     assert meta["scope"] == ["system"], meta
+    assert meta.get("permissions") == ["android.permission.POST_NOTIFICATIONS"], meta
     assert meta["entry"] == "com.chatnotify.compat.XposedPluginAdapter", meta
     assert b"DemoHook" in dex and b"XposedPluginAdapter" in dex
     assert b"kotlin/jvm/internal/Intrinsics" in dex, "Kotlin 运行时未打包进 DEX"

@@ -610,6 +610,8 @@ def apk_to_package(apk_bytes: bytes) -> tuple[dict[str, Any], bytes]:
     description = description or summary
     base_scope = base.get("scope") if isinstance(base.get("scope"), list) else []
     scope = base_scope or info.get("scope") or xposed_scope or []
+    base_permissions = base.get("permissions") if isinstance(base.get("permissions"), list) else []
+    permissions = base_permissions or info.get("permissions") or []
     meta = dict(base)
     meta.update({
         "id": module_id,
@@ -621,6 +623,8 @@ def apk_to_package(apk_bytes: bytes) -> tuple[dict[str, Any], bytes]:
         "description": description[:20000],
         "scope": scope,
     })
+    if permissions:
+        meta["permissions"] = permissions
     meta.setdefault("author", "")
     meta.setdefault("authorLinks", [])
     meta.setdefault("systems", [])
@@ -1854,6 +1858,9 @@ def build_source_package(raw_bytes: bytes) -> tuple[dict[str, Any], bytes]:
         "devices": [],
         "scopeVersions": [],
     }
+    permissions = [str(item) for item in (meta_info.get("permissions") or []) if str(item).strip()]
+    if permissions:
+        meta["permissions"] = permissions
     meta_bytes = (json.dumps(meta, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     return parse_module_files(meta_bytes, dex)
 
@@ -1946,6 +1953,10 @@ def validate_meta(meta: dict[str, Any]) -> None:
         uploader = meta.get("uploader")
         if not isinstance(uploader, str) or len(uploader) > 100:
             raise PublishError("module.json 的 uploader 必须是不超过 100 字的字符串")
+    if "permissions" in meta:
+        permissions = meta.get("permissions")
+        if not isinstance(permissions, list) or any(not isinstance(item, str) or not item.strip() for item in permissions):
+            raise PublishError("module.json 的 permissions 必须是字符串数组")
 
 
 def public_meta(meta: dict[str, Any]) -> dict[str, Any]:
