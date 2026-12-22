@@ -96,6 +96,19 @@ DESTRUCTIVE_PATTERNS: list[tuple[str, str]] = [
     (r":\(\)\s*\{\s*:\|:&\s*\};:", "fork 炸弹脚本"),
 ]
 
+ROOT_RULES: list[tuple[str, list[str]]] = [
+    ("Root 提权命令（su）", [
+        r"(?i)(?:\bsu\s+(?:-\w+\s+)*-(?:c|s)\b|/(?:system/(?:bin|xbin)|sbin|debug_ramdisk|data/adb/(?:magisk|ksu)/bin)/su\b)",
+    ]),
+    ("Root 提权参数组合（su + -c）", [
+        r"(?<![A-Za-z0-9_])su(?![A-Za-z0-9_])",
+        r"(?<![A-Za-z0-9_])-c(?![A-Za-z0-9_])",
+    ]),
+    ("宿主 root 桥接入口", [
+        r"\bFanBridgeService\b|\bcom[./]liquidglass[./]chatnotify[./]FanBridge\b|\bfan_rpm_cache\b|\bmodules_(?:refresh|launch|manager)\b",
+    ]),
+]
+
 SCAN_PATTERNS: list[tuple[str, str, list[tuple[str, str]]]] = [
     ("高", "动态加载代码", [
         (r"DexClassLoader", "DexClassLoader"),
@@ -237,9 +250,13 @@ def local_security_scan(text: str) -> dict[str, Any]:
     levels: list[str] = []
     reject_reasons: list[str] = []
     destructive_labels: list[str] = []
+    root_labels: list[str] = []
     for pattern, label in DESTRUCTIVE_PATTERNS:
         if re.search(pattern, text, re.I) and label not in destructive_labels:
             destructive_labels.append(label)
+    for label, patterns in ROOT_RULES:
+        if all(re.search(pattern, text) for pattern in patterns) and label not in root_labels:
+            root_labels.append(label)
     for level, category, patterns in SCAN_PATTERNS:
         count = 0
         examples: list[str] = []
@@ -258,6 +275,10 @@ def local_security_scan(text: str) -> dict[str, Any]:
         levels.append("中" if any(PERMISSION_REASONS[name] not in ("发送通知", "读取网络状态") for name in interesting) else "低")
         details.append("【权限】" + "、".join(f"{name}（{PERMISSION_REASONS[name]}）" for name in interesting[:8]))
     sensitive = [name for name in permissions if name in REJECT_PERMISSION_REASONS]
+    if root_labels:
+        levels.append("高")
+        reject_reasons.append("检测到恶意代码：" + "、".join(root_labels[:6]))
+        details.insert(0, "【高】【Root 提权/宿主 root 桥接】" + "、".join(root_labels[:6]))
     if destructive_labels:
         levels.append("高")
         reason = "检测到格机/破坏性代码或脚本：" + "、".join(destructive_labels[:6])
@@ -276,12 +297,13 @@ def local_security_scan(text: str) -> dict[str, Any]:
     if not details:
         details.append("未命中危险 API 关键词，未发现敏感权限")
     if reject_reasons:
-        details.append("说明：命中格机/破坏性脚本或敏感权限会像恶意代码一样自动驳回。")
+        details.append("说明：命中恶意 Root 提权/宿主 root 桥接、格机/破坏性脚本或敏感权限会自动驳回。")
     details.append("说明：本地静态检测基于源码/DEX/Manifest 关键词，不能替代完整安全审计。")
     summary = f"风险等级：{risk}" + ("（自动驳回）" if reject_reasons else "")
     return {
         "summary": summary,
         "details": details[:12],
+        "root": bool(root_labels),
         "destructive": bool(destructive_labels),
         "sensitivePermissions": sensitive,
         "rejectReasons": reject_reasons,

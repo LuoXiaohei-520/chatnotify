@@ -8,6 +8,7 @@ import json
 import zipfile
 
 import publish_module as pm
+import sync_review_index as review_scan
 
 
 def make_zip(files: dict[str, str]) -> bytes:
@@ -186,10 +187,32 @@ def check_adapter_framework_package() -> None:
     assert "param.packageName = packageName;" in adapter, "适配器必须设置转换后的 packageName"
 
 
+def check_upload_security_scan() -> None:
+    clean = review_scan.local_security_scan("package com.example.demo; class Demo {}")
+    assert not clean["root"] and not clean["rejectReasons"], clean
+    benign = review_scan.local_security_scan("super user -cool superuser")
+    assert not benign["root"], benign
+    cases = {
+        "su -c id -u": "Root 提权命令（su）",
+        "/system/bin/su": "Root 提权命令（su）",
+        'arrayOf("su", "-c")': "Root 提权参数组合（su + -c）",
+        "com.liquidglass.chatnotify.FanBridgeService": "宿主 root 桥接入口",
+        "com/liquidglass/chatnotify/FanBridge": "宿主 root 桥接入口",
+        "fan_rpm_cache": "宿主 root 桥接入口",
+        "modules_refresh": "宿主 root 桥接入口",
+    }
+    for text, label in cases.items():
+        result = review_scan.local_security_scan(text)
+        assert result["root"] and result["rejectReasons"], (text, result)
+        assert label in result["details"][0] or label in result["rejectReasons"][0], (text, result)
+        assert "自动驳回" in result["summary"], (text, result)
+
+
 if __name__ == "__main__":
     check_xposed_kotlin()
     check_native_kotlin()
     check_java_xposed()
     check_scope_and_changelog_normalization()
     check_adapter_framework_package()
-    print("源码构建器校验通过：Kotlin Xposed、Kotlin 原生插件、Java Xposed、作用域与日志规范化、框架包名适配")
+    check_upload_security_scan()
+    print("源码构建器校验通过：Kotlin Xposed、Kotlin 原生插件、Java Xposed、作用域与日志规范化、框架包名适配、上传 Root 安全检测")

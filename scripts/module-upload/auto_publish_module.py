@@ -156,8 +156,8 @@ def main() -> int:
         for reason in security.get("rejectReasons") or []:
             if reason not in reasons:
                 reasons.append(str(reason))
-        # 只有真正命中恶意代码/格机破坏性代码才计入永久拉黑次数；单纯敏感权限仍只驳回。
-        _STATE["malicious"] = vt_risk or bool(security.get("destructive"))
+        # 只有真正命中恶意代码/Root 提权与宿主 root 桥接/格机破坏性代码才计入永久拉黑次数；单纯敏感权限仍只驳回。
+        _STATE["malicious"] = vt_risk or bool(security.get("root")) or bool(security.get("destructive"))
         if reasons:
             raise base.ModuleRejected(str(meta.get("id") or ""), "beta", "；".join(reasons))
         _STATE["security"] = security

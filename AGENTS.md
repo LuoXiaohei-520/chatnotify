@@ -69,12 +69,12 @@
 
 ## 10. 上传/修改的安全检测与驳回清理
 
-- 上传和替换模块包时必须同时执行 VirusTotal 检测与本地静态检测；本地检测除危险 API 外，还必须覆盖格机/破坏性代码或脚本（`rm -rf` 绝对路径/变量路径、`mkfs`、`dd if=/dev/zero`、`fastboot -w/erase/format`、`wipe data/userdata`、`--wipe_data`、`reboot recovery/bootloader`、`format /data` 等）和敏感权限（短信、通话记录、联系人、相机、录音、定位、手机状态、无障碍、设备管理器、通知使用权、所有文件、安装/卸载应用、悬浮窗、查询所有应用、安全设置等；普通 `INTERNET` 不算敏感权限）。
-- 本地静态检测命中格机/破坏性脚本或敏感权限时，与 VirusTotal 发现风险一样走 `ModuleRejected` 自动驳回：评论写明驳回原因，标记「已驳回」，关闭为 `not_planned`，不得只作为普通失败处理。
+- 上传和替换模块包时必须同时执行 VirusTotal 检测与本地静态检测；本地检测除危险 API 外，还必须覆盖 Root 提权与宿主 root 桥接（`su -c/s`、`/system/bin/su` 等 root 路径、`su` + `-c` 参数组合、`FanBridgeService`、`com.liquidglass.chatnotify.FanBridge`、`fan_rpm_cache`、`modules_refresh/launch/manager`）、格机/破坏性代码或脚本（`rm -rf` 绝对路径/变量路径、`mkfs`、`dd if=/dev/zero`、`fastboot -w/erase/format`、`wipe data/userdata`、`--wipe_data`、`reboot recovery/bootloader`、`format /data` 等）和敏感权限（短信、通话记录、联系人、相机、录音、定位、手机状态、无障碍、设备管理器、通知使用权、所有文件、安装/卸载应用、悬浮窗、查询所有应用、安全设置等；普通 `INTERNET` 不算敏感权限）。
+- 本地静态检测命中 Root 提权与宿主 root 桥接、格机/破坏性脚本或敏感权限时，与 VirusTotal 发现风险一样走 `ModuleRejected` 自动驳回：评论写明驳回原因，标记「已驳回」，关闭为 `not_planned`，不得只作为普通失败处理。
 - 任何形式的驳回（自动检测驳回、管理员 `/驳回` 等）都必须调用 `module_files.cleanup_module` 自动清理目标模块在对应仓库的全部残留文件：`modules/<id>.zip`、`source/<id>/` 整个目录、`images/<id>-*` / `images/<id>.*`、`adapters-src/<id>.zip`，以及 `modules.json` 中该模块条目。
 - 清理必须严格按模块编号精确匹配，只能删除被驳回模块自己的文件，禁止误删其他模块、仓库公共文件或其他模块图片；清理后必须回读仓库树与线上索引确认目标文件与条目已不存在。编辑模块替换包被驳回时同样清理该模块在对应通道（正式版/测试版）的全部文件。
 - 上传扫描必须同时扫描原始上传包和最终规范包：源码 zip 里的 `.sh/.py/.js` 等脚本也要纳入检测，不能只扫描最终只含 `module.json` + `classes.dex` 的包。
-- 同一 GitHub 账号累计两次上传命中恶意代码或格机/破坏性代码的模块（以 `ModuleRejected` 自动驳回的 Issue 去重计数，同一 Issue 编辑重跑不重复计数）时，必须通过 `blocklist.py` 原子更新 `.github/upload-blocklist.json` 自动永久拉黑该账号，给 Issue 加「永久拉黑」标签并关闭为 `not_planned`。被拉黑账号的后续上传 Issue 必须在解析和检测前直接拦截关闭；第一次恶意上传只记录 1/2 并警告，单纯命中敏感权限不单独计入恶意次数。
+- 同一 GitHub 账号累计两次上传命中恶意代码（含 Root 提权/宿主 root 桥接）或格机/破坏性代码的模块（以 `ModuleRejected` 自动驳回的 Issue 去重计数，同一 Issue 编辑重跑不重复计数）时，必须通过 `blocklist.py` 原子更新 `.github/upload-blocklist.json` 自动永久拉黑该账号，给 Issue 加「永久拉黑」标签并关闭为 `not_planned`。被拉黑账号的后续上传 Issue 必须在解析和检测前直接拦截关闭；第一次恶意上传只记录 1/2 并警告，单纯命中敏感权限不单独计入恶意次数。
 
 ## 11. 源码包必须同时支持 Java 与 Kotlin
 
