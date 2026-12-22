@@ -1,0 +1,25 @@
+name: sync-host-security-builder
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download update archive
+        run: curl -fsSL --retry 5 --retry-delay 3 -o /tmp/builder-sync.zip "https://gitee.com/LuoXiaohei520/chatnotify-modules-beta/raw/tmp-host-security-builder/builder-sync.zip?t=$RANDOM"
+      - name: Apply update archive
+        run: unzip -o /tmp/builder-sync.zip -d .
+      - name: Verify Python syntax
+        run: python3 -m py_compile scripts/module-upload/publish_module.py scripts/module-upload/verify_source_builder.py
+      - name: Commit and push
+        run: |
+          git config user.name github-actions[bot]
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          git add -A
+          git diff --cached --quiet || git commit -m "发布器在模块元数据中保留权限声明供宿主安全拦截"
+          git push
