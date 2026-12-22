@@ -90,7 +90,7 @@ body:
     attributes:
       label: "更新日志"
       description: "每行一条，提交后自动编号；清空可移除"
-      value: "1. 修复扩展模块兼容层查找方法时漏掉最后一个参数类型、无参方法触发数组越界的问题，后置光效 Hook 现在能正常注册生效。"
+      value: "1. 修复系统框架模块在错误类加载器下提前加载后无法重试的问题。"
     validations:
       required: false
   - type: textarea
