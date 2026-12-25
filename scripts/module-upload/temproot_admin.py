@@ -1,0 +1,583 @@
+#!/usr/bin/env python3
+"""临时 Root 方案管理员操作：修改方案信息、降级、下架（仅管理员账号可用）。"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+import requests
+
+OWNER_LOGIN = "LuoXiaohei-520"
+GITEE_REPO = os.environ.get("GITEE_TEMPROOT_REPO", "LuoXiaohei520/chatnotify-temproot-repo").strip()
+GITEE_TOKEN = os.environ.get("GITEE_TOKEN", "").strip()
+GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "").strip()
+GITHUB_REPO = os.environ.get("GITHUB_REPOSITORY", "LuoXiaohei-520/chatnotify").strip()
+ISSUE_NUMBER = os.environ.get("ISSUE_NUMBER", "").strip()
+ISSUE_TITLE = os.environ.get("ISSUE_TITLE", "").strip()
+ISSUE_AUTHOR = os.environ.get("ISSUE_AUTHOR", "").strip()
+ACTOR = os.environ.get("ACTOR", "").strip()
+ISSUE_BODY = os.environ.get("ISSUE_BODY", "").replace("\r\n", "\n")
+MODE_RE = {
+    "edit": re.compile(r"^\[方案修改\]\s*([a-z0-9][a-z0-9._-]{0,63})\s*$"),
+    "downgrade": re.compile(r"^\[方案降级\]\s*([a-z0-9][a-z0-9._-]{0,63})\s*$"),
+    "unlist": re.compile(r"^\[方案下架\]\s*([a-z0-9][a-z0-9._-]{0,63})\s*$"),
+}
+MODE_PREFIXES = {"edit": "[方案修改]", "downgrade": "[方案降级]", "unlist": "[方案下架]"}
+MODE_LABELS = {"edit": "修改", "downgrade": "降级", "unlist": "下架"}
+MAX_AUTHOR_LINKS = 5
+MAX_OPEN_SOURCE = 10
+MAX_PAYLOAD_BYTES = 16 * 1024 * 1024
+
+
+class AdminError(Exception):
+    pass
+
+
+def clean_text(value: str, limit: int) -> str:
+    return value.replace("\r", "").strip()[:limit]
+
+
+def section(body: str, name: str) -> str | None:
+    pattern = re.compile(
+        r"(?m)^###[ \t]*" + re.escape(name) + r"[ \t]*\n([\s\S]*?)(?=\n###[ \t]|\Z)"
+    )
+    match = pattern.search(body.replace("\r\n", "\n").replace("\r", "\n"))
+    if not match:
+        return None
+    value = match.group(1).strip()
+    return "" if value == "_No response_" else value
+
+
+def http_url(value: str) -> str | None:
+    value = value.strip()
+    return value if value.startswith(("http://", "https://")) else None
+
+
+def parse_open_source(text: str) -> list[dict[str, str]]:
+    links: list[dict[str, str]] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        parts = [part.strip() for part in line.split("|")]
+        if len(parts) < 2:
+            raise AdminError("开源项目声明格式错误，应为：名称 | 链接 | 备注")
+        name = parts[0][:80]
+        url = http_url(parts[1])
+        if not name or not url:
+            raise AdminError("开源项目声明缺少名称或链接无效")
+        note = (parts[2] if len(parts) > 2 else "")[:160]
+        links.append({"name": name, "url": url[:300], "note": note})
+        if len(links) > MAX_OPEN_SOURCE:
+            raise AdminError("开源项目声明超过 10 条")
+    return links
+
+
+def github_request(method: str, path: str, payload: dict[str, Any] | None = None) -> requests.Response | None:
+    if not GITHUB_TOKEN or not GITHUB_REPO:
+        return None
+    headers = {
+        "Authorization": f"Bearer {GITHUB_TOKEN}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    return requests.request(
+        method,
+        f"https://api.github.com/repos/{GITHUB_REPO}/{path.lstrip('/')}",
+        headers=headers,
+        json=payload,
+        timeout=30,
+    )
+
+
+def github_comment(body: str) -> None:
+    if ISSUE_NUMBER:
+        github_request("POST", f"issues/{ISSUE_NUMBER}/comments", {"body": body})
+
+
+def github_close(reason: str = "completed") -> None:
+    if ISSUE_NUMBER:
+        github_request("PATCH", f"issues/{ISSUE_NUMBER}", {"state": "closed", "state_reason": reason})
+
+
+def parse_title(title: str) -> tuple[str, str]:
+    for mode, prefix in MODE_PREFIXES.items():
+        if title.startswith(prefix):
+            match = MODE_RE[mode].fullmatch(title)
+            if not match:
+                raise AdminError("标题格式不正确，请使用「" + prefix + " 方案标识」")
+            return mode, match.group(1)
+    raise AdminError("无法识别管理操作标题")
+
+
+def require_admin(mode: str) -> None:
+    if ISSUE_AUTHOR != OWNER_LOGIN or (ACTOR and ACTOR != OWNER_LOGIN):
+        raise AdminError(
+            f"仅管理员账号 @{OWNER_LOGIN} 可以{MODE_LABELS[mode]}临时 Root 方案"
+            f"（当前提交账号：@{ISSUE_AUTHOR or ACTOR or '未知'}）"
+        )
+
+
+def sanitize(text: str, token: str) -> str:
+    if token:
+        text = text.replace(token, "***")
+    return text
+
+
+def git_run(args: list[str], cwd: str, token: str, binary: bool = False) -> bytes | str:
+    result = subprocess.run(["git", *args], cwd=cwd, capture_output=True, timeout=180)
+    if result.returncode != 0:
+        text = (result.stderr or result.stdout or b"").decode("utf-8", "replace")
+        raise AdminError(f"git {args[0]} 失败：{sanitize(text.strip(), token)[:500]}")
+    return result.stdout if binary else result.stdout.decode("utf-8", "replace")
+
+
+def clone_repo(token: str, *, full: bool = False) -> tuple[str, str]:
+    if not GITEE_TOKEN:
+        raise AdminError("服务端未配置 GITEE_TOKEN，无法管理临时 Root 方案")
+    tmp = tempfile.mkdtemp(prefix="temproot-admin-")
+    clone_url = f"https://oauth2:{token}@gitee.com/{GITEE_REPO}.git"
+    args = ["clone"] + ([] if full else ["--depth", "1"]) + [clone_url, tmp]
+    git_run(args, "/", token)
+    return tmp, clone_url
+
+
+def read_index(tmp: str) -> dict[str, Any]:
+    path = Path(tmp) / "schemes.json"
+    if not path.is_file():
+        raise AdminError("方案仓库缺少 schemes.json")
+    try:
+        index = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise AdminError(f"schemes.json 解析失败：{exc}") from exc
+    if not isinstance(index, dict) or not isinstance(index.get("schemes"), list):
+        raise AdminError("schemes.json 结构无效")
+    return index
+
+
+def write_index(tmp: str, index: dict[str, Any]) -> None:
+    index["updatedAt"] = time.strftime("%Y-%m-%d", time.gmtime(time.time() + 8 * 3600))
+    (Path(tmp) / "schemes.json").write_text(json.dumps(index, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def commit_and_push(tmp: str, clone_url: str, token: str, message: str, paths: list[str]) -> None:
+    git_run(["config", "user.name", "ChatNotify Admin Bot"], tmp, token)
+    git_run(["config", "user.email", "bot@users.noreply.github.com"], tmp, token)
+    git_run(["add", *paths], tmp, token)
+    git_run(["commit", "-m", message], tmp, token)
+    try:
+        git_run(["push", clone_url, "HEAD:master"], tmp, token)
+    except AdminError:
+        git_run(["pull", "--rebase", clone_url, "master"], tmp, token)
+        git_run(["push", clone_url, "HEAD:master"], tmp, token)
+
+
+def fetch_raw_index() -> dict[str, Any] | None:
+    try:
+        response = requests.get(
+            f"https://gitee.com/{GITEE_REPO}/raw/master/schemes.json",
+            params={"t": time.time_ns()},
+            timeout=30,
+            headers={"Cache-Control": "no-cache", "Pragma": "no-cache"},
+        )
+        if response.status_code == 200:
+            data = response.json()
+            if isinstance(data, dict):
+                return data
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def find_scheme(index: dict[str, Any], scheme_id: str) -> dict[str, Any] | None:
+    return next(
+        (item for item in index.get("schemes", []) if isinstance(item, dict) and item.get("id") == scheme_id),
+        None,
+    )
+
+
+def payload_filename(entry: dict[str, Any]) -> str:
+    raw = urlparse(str(entry.get("payloadUrl") or "").strip())
+    filename = raw.path.rsplit("/", 1)[-1]
+    if (
+        not filename
+        or filename in (".", "..")
+        or "/" in filename
+        or "\\" in filename
+        or any(ch in filename for ch in "\x00\r\n")
+    ):
+        raise AdminError("方案载荷地址无效")
+    return filename
+
+
+def list_index_commits(tmp: str, token: str) -> list[str]:
+    output = git_run(["log", "--format=%H", "--", "schemes.json"], tmp, token)
+    commits = [line.strip() for line in str(output).splitlines() if line.strip()]
+    if not commits:
+        raise AdminError("方案仓库没有历史记录")
+    return commits
+
+
+def historical_index(tmp: str, sha: str, token: str) -> dict[str, Any] | None:
+    try:
+        raw = git_run(["show", f"{sha}:schemes.json"], tmp, token)
+        data = json.loads(str(raw))
+    except Exception:  # noqa: BLE001
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def verify_payload_bytes(entry: dict[str, Any], data: bytes) -> None:
+    expected = str(entry.get("payloadSha256") or "").strip().lower()
+    if not expected or hashlib.sha256(data).hexdigest() != expected:
+        raise AdminError("方案载荷 SHA-256 与索引不一致")
+    size = entry.get("payloadSize")
+    if isinstance(size, int) and len(data) != size:
+        raise AdminError("方案载荷大小与索引不一致")
+
+
+def apply_edit_fields(current: dict[str, Any], body: str, scheme_id: str) -> tuple[dict[str, Any], list[str]]:
+    meta = copy.deepcopy(current)
+    changed: list[str] = []
+
+    raw_id = section(body, "方案标识")
+    if raw_id is not None and raw_id.strip() and raw_id.strip() != scheme_id:
+        raise AdminError("「方案标识」与修改标题不一致，请勿修改该字段")
+
+    def apply_text(heading: str, key: str, limit: int, *, required: bool = False) -> None:
+        raw = section(body, heading)
+        if raw is None:
+            return
+        value = clean_text(raw, limit)
+        if required and not value:
+            raise AdminError(f"「{heading}」不能为空")
+        if len(raw.strip()) > limit:
+            raise AdminError(f"「{heading}」最多填 {limit} 个字")
+        old = str(current.get(key) or "")
+        if value == old:
+            return
+        if value or required:
+            meta[key] = value
+        else:
+            meta.pop(key, None)
+        changed.append(heading)
+
+    apply_text("方案名称", "name", 80, required=True)
+    apply_text("方案简介", "summary", 300)
+    apply_text("方案说明", "description", 4000)
+    apply_text("开发者", "developer", 80)
+    apply_text("适用设备", "device", 120)
+    apply_text("支持的内核", "kernel", 160, required=True)
+    apply_text("风险提示", "warning", 160)
+    apply_text("更新日志", "updateLog", 4000)
+
+    links_text = section(body, "开发者关注链接")
+    if links_text is not None:
+        links: list[str] = []
+        for raw in re.split(r"\s+", links_text.strip()):
+            if not raw:
+                continue
+            url = http_url(raw)
+            if not url:
+                raise AdminError("开发者关注链接必须是 http/https 链接")
+            if len(url) > 300:
+                raise AdminError("开发者关注链接过长")
+            if url not in links:
+                links.append(url)
+        if len(links) > MAX_AUTHOR_LINKS:
+            raise AdminError("开发者关注链接最多 5 个")
+        old_links = [str(link).strip() for link in (current.get("authorLinks") or []) if str(link).strip()]
+        if links != old_links:
+            meta["authorLinks"] = links
+            changed.append("开发者关注链接")
+
+    declaration_text = section(body, "开源项目声明")
+    if declaration_text is not None:
+        declarations = parse_open_source(declaration_text)
+        old_declarations = current.get("openSource") if isinstance(current.get("openSource"), list) else []
+        if declarations != old_declarations:
+            meta["openSource"] = declarations
+            changed.append("开源项目声明")
+
+    if not changed:
+        raise AdminError("没有填写需要修改的方案信息")
+    return meta, changed
+
+
+def do_edit(scheme_id: str, token: str) -> str:
+    tmp, clone_url = clone_repo(token)
+    try:
+        index = read_index(tmp)
+        current = find_scheme(index, scheme_id)
+        if current is None:
+            raise AdminError(f"方案仓库中没有方案 {scheme_id}")
+        meta, changed = apply_edit_fields(current, ISSUE_BODY, scheme_id)
+        entry = {key: value for key, value in meta.items() if value not in (None, "", []) or key in current}
+        if not entry.get("openSource"):
+            entry.pop("openSource", None)
+        if "warning" in entry and not str(entry.get("warning") or "").strip():
+            entry.pop("warning", None)
+        index["schemes"] = [entry if item is current else item for item in index.get("schemes", [])]
+        write_index(tmp, index)
+        message = f"管理员修改临时Root方案 {scheme_id} 信息：{'、'.join(changed)}"
+        commit_and_push(tmp, clone_url, token, message, ["schemes.json"])
+        verified = False
+        for _ in range(8):
+            online = fetch_raw_index()
+            found = find_scheme(online or {}, scheme_id)
+            if found is not None and all(found.get(key) == entry.get(key) for key in set(entry) | set(found)):
+                verified = True
+                break
+            time.sleep(2)
+        if not verified:
+            raise AdminError("修改后回读 schemes.json 校验失败")
+        return "\n".join([
+            "## 临时 Root 方案信息修改成功",
+            "",
+            f"- 方案：{entry.get('name')}（`{scheme_id}`）",
+            f"- 修改内容：{'、'.join(changed)}",
+            "",
+            "已同步到临时 Root 方案仓库并回读线上索引校验通过，回到 App 方案仓库刷新即可看到。",
+        ])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def parse_target_code(body: str) -> int | None:
+    raw = section(body, "目标版本代码")
+    if raw is None:
+        return None
+    text = clean_text(raw, 80)
+    if not text or text == "_No response_":
+        return None
+    match = re.fullmatch(r"(?:(?:versionCode|版本代码)\s*[=:：]?\s*)?[vV]?(\d+)", text)
+    if not match:
+        raise AdminError("「目标版本代码」只能填写正整数；留空则自动降级到上一个版本")
+    code = int(match.group(1))
+    if code <= 0:
+        raise AdminError("「目标版本代码」必须是正整数")
+    return code
+
+
+def historical_payload(tmp: str, commit: str, filename: str, token: str) -> bytes | None:
+    try:
+        return git_run(["show", f"{commit}:payloads/{filename}"], tmp, token, binary=True)
+    except AdminError:
+        return None
+
+
+def do_downgrade(scheme_id: str, token: str) -> str:
+    target_code = parse_target_code(ISSUE_BODY)
+    tmp, clone_url = clone_repo(token, full=True)
+    try:
+        index = read_index(tmp)
+        current = find_scheme(index, scheme_id)
+        if current is None:
+            raise AdminError(f"方案仓库中没有方案 {scheme_id}")
+        current_code = current.get("versionCode")
+        if not isinstance(current_code, int):
+            raise AdminError("线上方案缺少有效的 versionCode，无法降级")
+        if target_code is not None and target_code >= current_code:
+            raise AdminError(
+                f"目标版本 versionCode={target_code} 不低于当前版本 versionCode={current_code}，不能降级"
+            )
+        available: set[int] = set()
+        chosen: tuple[int, dict[str, Any], bytes, str] | None = None
+        for sha in list_index_commits(tmp, token):
+            hist = historical_index(tmp, sha, token)
+            entry = find_scheme(hist or {}, scheme_id)
+            if entry is None:
+                continue
+            code = entry.get("versionCode")
+            if not isinstance(code, int) or code <= 0 or code >= current_code:
+                continue
+            if target_code is not None and code != target_code:
+                available.add(code)
+                continue
+            filename = payload_filename(entry)
+            payload_path = Path(tmp) / "payloads" / filename
+            data: bytes | None = None
+            if payload_path.is_file():
+                candidate = payload_path.read_bytes()
+                if len(candidate) <= MAX_PAYLOAD_BYTES:
+                    try:
+                        verify_payload_bytes(entry, candidate)
+                        data = candidate
+                    except AdminError:
+                        data = None
+            if data is None:
+                historical = historical_payload(tmp, sha, filename, token)
+                if historical is not None and len(historical) <= MAX_PAYLOAD_BYTES:
+                    try:
+                        verify_payload_bytes(entry, historical)
+                        data = historical
+                    except AdminError:
+                        data = None
+            if data is None:
+                continue
+            available.add(code)
+            chosen = (code, entry, data, sha)
+            break
+        if chosen is None:
+            if target_code is not None:
+                codes = "、".join(str(code) for code in sorted(available, reverse=True)) or "无"
+                raise AdminError(
+                    f"未找到 versionCode={target_code} 的历史版本；当前版本 versionCode={current_code}，"
+                    f"可降级历史版本：{codes}"
+                )
+            raise AdminError(f"没有找到低于当前版本 versionCode={current_code} 的可降级历史版本")
+        code, historical_entry, payload_data, commit = chosen
+        restored = copy.deepcopy(historical_entry)
+        if current.get("uploader"):
+            restored["uploader"] = current["uploader"]
+        filename = payload_filename(restored)
+        payload_path = Path(tmp) / "payloads" / filename
+        payload_path.parent.mkdir(exist_ok=True)
+        staged_paths = ["schemes.json"]
+        if not payload_path.is_file() or payload_path.read_bytes() != payload_data:
+            payload_path.write_bytes(payload_data)
+            staged_paths.append(f"payloads/{filename}")
+        index["schemes"] = [restored if item is current else item for item in index.get("schemes", [])]
+        write_index(tmp, index)
+        message = f"管理员降级临时Root方案 {scheme_id} 到 {restored.get('version') or code} ({code})"
+        commit_and_push(tmp, clone_url, token, message, staged_paths)
+        verified = False
+        for _ in range(8):
+            online = fetch_raw_index()
+            found = find_scheme(online or {}, scheme_id)
+            if (
+                found is not None
+                and found.get("versionCode") == code
+                and str(found.get("payloadSha256") or "").lower() == str(restored.get("payloadSha256") or "").lower()
+            ):
+                try:
+                    response = requests.get(
+                        str(found.get("payloadUrl")),
+                        params={"t": time.time_ns()},
+                        timeout=60,
+                        headers={"Cache-Control": "no-cache"},
+                    )
+                    if response.status_code == 200:
+                        verify_payload_bytes(found, response.content)
+                        verified = True
+                        break
+                except Exception:  # noqa: BLE001
+                    pass
+            time.sleep(2)
+        if not verified:
+            raise AdminError("降级后回读 schemes.json 与方案载荷校验失败")
+        return "\n".join([
+            "## 临时 Root 方案已降级",
+            "",
+            f"- 方案：{restored.get('name') or scheme_id}（`{scheme_id}`）",
+            f"- 原版本：{current.get('version') or '?'}（{current_code}）",
+            f"- 降级到：{restored.get('version') or '?'}（{code}）",
+            f"- 历史提交：`{commit[:8]}`",
+            f"- 操作账号：@{ISSUE_AUTHOR}",
+            "",
+            "已恢复历史版本的方案索引与方案载荷，并回读线上索引和载荷校验通过。"
+            "回到 App 打开该方案详情页点击「使用该提权方案」即可重新下载旧版本。",
+        ])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def do_unlist(scheme_id: str, token: str) -> str:
+    tmp, clone_url = clone_repo(token, full=True)
+    try:
+        index = read_index(tmp)
+        current = find_scheme(index, scheme_id)
+        if current is None:
+            raise AdminError(f"方案仓库中没有方案 {scheme_id}")
+        protected: set[str] = set()
+        for item in index.get("schemes", []):
+            if isinstance(item, dict) and item.get("id") != scheme_id and item.get("payloadUrl"):
+                try:
+                    protected.add(payload_filename(item))
+                except AdminError:
+                    continue
+        own_files: set[str] = set()
+        if current.get("payloadUrl"):
+            own_files.add(payload_filename(current))
+        for sha in list_index_commits(tmp, token):
+            hist = historical_index(tmp, sha, token)
+            entry = find_scheme(hist or {}, scheme_id)
+            if entry and entry.get("payloadUrl"):
+                try:
+                    own_files.add(payload_filename(entry))
+                except AdminError:
+                    continue
+        index["schemes"] = [item for item in index.get("schemes", []) if item is not current]
+        write_index(tmp, index)
+        staged = ["schemes.json"]
+        payload_dir = Path(tmp) / "payloads"
+        for filename in sorted(own_files - protected):
+            path = payload_dir / filename
+            if path.is_file():
+                path.unlink()
+                staged.append(f"payloads/{filename}")
+        message = f"管理员下架临时Root方案 {scheme_id}"
+        commit_and_push(tmp, clone_url, token, message, staged)
+        verified = False
+        for _ in range(8):
+            online = fetch_raw_index()
+            if online is not None and find_scheme(online, scheme_id) is None:
+                verified = True
+                break
+            time.sleep(2)
+        if not verified:
+            raise AdminError("下架后回读线上索引仍存在该方案")
+        return "\n".join([
+            "## 临时 Root 方案已下架",
+            "",
+            f"- 方案：{current.get('name') or scheme_id}（`{scheme_id}`）",
+            f"- 版本：{current.get('version') or '?'}（{current.get('versionCode') or '?'}）",
+            f"- 操作账号：@{ISSUE_AUTHOR}",
+            "",
+            "已从临时 Root 方案仓库移除方案索引和对应载荷文件，并回读线上索引确认下架。",
+        ])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def main() -> int:
+    mode = next((key for key, prefix in MODE_PREFIXES.items() if ISSUE_TITLE.startswith(prefix)), "")
+    try:
+        mode, scheme_id = parse_title(ISSUE_TITLE)
+        require_admin(mode)
+        if mode == "edit":
+            comment = do_edit(scheme_id, GITEE_TOKEN)
+        elif mode == "downgrade":
+            comment = do_downgrade(scheme_id, GITEE_TOKEN)
+        else:
+            comment = do_unlist(scheme_id, GITEE_TOKEN)
+        github_comment(comment)
+        github_close("completed")
+        print(json.dumps({"ok": True, "mode": mode, "schemeId": scheme_id}, ensure_ascii=False))
+        return 0
+    except AdminError as exc:
+        label = MODE_LABELS.get(mode) or "管理"
+        github_comment(f"## 临时 Root 方案{label}失败\n\n{exc}\n\n修正后可编辑本 Issue 重新触发。")
+        print(f"temproot admin failed: {exc}", file=sys.stderr)
+        return 1
+    except Exception as exc:  # noqa: BLE001 - workflow must report a clean status to the issue
+        label = MODE_LABELS.get(mode) or "管理"
+        github_comment(f"## 临时 Root 方案{label}失败\n\n处理时出现异常：{exc}")
+        print(f"temproot admin failed: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
