@@ -168,9 +168,11 @@ def promote(module_id: str, beta_entry: dict[str, Any] | None = None) -> dict[st
         old_code = existing.get("versionCode")
         if isinstance(old_code, int):
             if meta["versionCode"] < old_code:
-                raise pub.PublishError(
-                    f"不允许降级：正式版当前 versionCode={old_code}，测试版 versionCode={meta['versionCode']} 更低，请联系管理员 @{OWNER_LOGIN} 处理"
-                )
+                if ACTOR != OWNER_LOGIN:
+                    raise pub.PublishError(
+                        f"不允许降级：正式版当前 versionCode={old_code}，测试版 versionCode={meta['versionCode']} 更低，请联系管理员 @{OWNER_LOGIN} 处理"
+                    )
+                meta["_allow_downgrade_admin"] = True
             if meta["versionCode"] == old_code:
                 response = requests.get(
                     f"{pub.DOWNLOAD_BASE}/{module_id}.zip",
@@ -196,7 +198,10 @@ def promote(module_id: str, beta_entry: dict[str, Any] | None = None) -> dict[st
                 }
     if result is None:
         changelog = str(beta_entry.get("updateLog") or meta.get("updateLog") or "")
-        result = atomic.publish_with_atomic_index(pub, pub.publish, meta, dex, changelog)
+        if meta.get("_allow_downgrade_admin"):
+            result = atomic.publish_admin_downgrade(pub, meta, dex, changelog)
+        else:
+            result = atomic.publish_with_atomic_index(pub, pub.publish, meta, dex, changelog)
     try:
         remove_beta_module(module_id)
     except Exception as exc:  # noqa: BLE001 - 正式版已发布，需明确提示清理失败

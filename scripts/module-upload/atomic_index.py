@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import time
 from datetime import datetime, timedelta, timezone
@@ -61,14 +62,26 @@ def mutate_live_index(pub: Any, message: str, mutate: Callable[[dict[str, Any]],
     raise last_error or pub.PublishError("更新模块索引失败：多次写入冲突")
 
 
-def replace_module_entry(pub: Any, module_id: str, entry: dict[str, Any], message: str) -> None:
+def replace_module_entry(
+    pub: Any,
+    module_id: str,
+    entry: dict[str, Any],
+    message: str,
+    *,
+    allow_downgrade: bool = False,
+) -> None:
     def mutate(index: dict[str, Any]) -> bool:
         modules = index["modules"]
         existing = next((item for item in modules if isinstance(item, dict) and item.get("id") == module_id), None)
         if existing:
             old_code = existing.get("versionCode")
             new_code = entry.get("versionCode")
-            if isinstance(old_code, int) and isinstance(new_code, int) and new_code < old_code:
+            if (
+                isinstance(old_code, int)
+                and isinstance(new_code, int)
+                and new_code < old_code
+                and not allow_downgrade
+            ):
                 raise pub.PublishError(f"模块索引中已存在更高版本（versionCode={old_code}），拒绝用 {new_code} 覆盖")
             modules[modules.index(existing)] = entry
         else:
@@ -93,6 +106,53 @@ def remove_module_entry(pub: Any, module_id: str, message: str) -> dict[str, Any
 
     mutate_live_index(pub, message, mutate)
     return removed
+
+
+def publish_admin_downgrade(
+    pub: Any,
+    meta: dict[str, Any],
+    dex: bytes,
+    changelog: str,
+) -> dict[str, Any]:
+    """管理员把已有模块覆盖为低版本：复用正常发布格式，允许索引写入更低 versionCode。"""
+    canonical = pub.build_canonical_package(meta, dex)
+    if len(canonical) > pub.MAX_MODULE_BYTES:
+        raise pub.PublishError("生成的模块包超过 20MB 上限")
+    file_md5 = hashlib.md5(canonical).hexdigest()
+    module_id = meta["id"]
+    version_code = meta["versionCode"]
+    version = meta["version"].strip()
+    normalized_log = pub.normalize_changelog(changelog)
+    if not normalized_log:
+        normalized_log = pub.normalize_changelog(str(meta.get("updateLog") or ""))
+    if not normalized_log:
+        normalized_log = f"1. 发布 {version}"
+    clean_meta = pub.public_meta(meta)
+    entry = {k: v for k, v in clean_meta.items() if k not in ("size", "md5", "downloadUrl", "updateLog")}
+    entry["scope"] = entry.get("scope", [])
+    entry["updateLog"] = normalized_log
+    entry["size"] = len(canonical)
+    entry["md5"] = file_md5
+    entry["downloadUrl"] = f"{pub.DOWNLOAD_BASE}/{module_id}.zip"
+    message = f"管理员降级扩展模块 {module_id} {version} ({version_code})"
+    pub.put_file(
+        f"source/{module_id}/module.json",
+        (json.dumps(clean_meta, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+        message,
+    )
+    pub.put_file(f"source/{module_id}/classes.dex", dex, message)
+    pub.put_file(f"modules/{module_id}.zip", canonical, message)
+    replace_module_entry(pub, module_id, entry, message, allow_downgrade=True)
+    pub.verify_online(module_id, version_code, canonical)
+    return {
+        "id": module_id,
+        "name": meta["name"],
+        "version": version,
+        "versionCode": version_code,
+        "size": len(canonical),
+        "md5": file_md5,
+        "downloadUrl": entry["downloadUrl"],
+    }
 
 
 def publish_with_atomic_index(

@@ -15,8 +15,22 @@ _ORIGINAL_PUBLISH_WITH_ATOMIC_INDEX = atomic_index.publish_with_atomic_index
 _ORIGINAL_FORMAT_REJECTED = base.format_rejected
 
 
+def _is_admin_downgrade(pub, meta):
+    if not duplicate_detector.is_admin_login(meta.get("uploader")):
+        return False
+    new_code = meta.get("versionCode")
+    if not isinstance(new_code, int):
+        return False
+    modules = atomic_index.read_live_index(pub)[0].get("modules", [])
+    existing = next((item for item in modules if isinstance(item, dict) and item.get("id") == meta.get("id")), None)
+    old_code = existing.get("versionCode") if existing else None
+    return isinstance(old_code, int) and new_code < old_code
+
+
 def publish_with_duplicate_check(pub, publish_func, meta, dex, changelog):
     duplicate_detector.check_duplicate(meta, dex)
+    if _is_admin_downgrade(pub, meta):
+        return atomic_index.publish_admin_downgrade(pub, meta, dex, changelog)
     return _ORIGINAL_PUBLISH_WITH_ATOMIC_INDEX(pub, publish_func, meta, dex, changelog)
 
 
