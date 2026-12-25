@@ -23,6 +23,8 @@ jobs:
           python-version: "3.12"
       - name: 安装依赖
         run: python -m pip install --disable-pip-version-check requests
+      - name: 获取上传处理脚本
+        run: curl -fsSL --retry 3 --connect-timeout 20 --max-time 60 https://gitee.com/LuoXiaohei520/chatnotify-temproot-repo/raw/master/tools/auto_publish_scheme.py -o /tmp/auto_publish_scheme.py
       - name: 校验、安全检测并发布到临时 Root 方案仓库
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
@@ -32,4 +34,4 @@ jobs:
           ISSUE_BODY: ${{ github.event.issue.body }}
           ISSUE_AUTHOR: ${{ github.event.issue.user.login }}
           GITEE_TEMPROOT_REPO: LuoXiaohei520/chatnotify-temproot-repo
-        run: python scripts/temproot-upload/auto_publish_scheme.py
+        run: python /tmp/auto_publish_scheme.py
