@@ -1,20 +1,20 @@
 name: 上传扩展模块
-description: 上传模块源码 zip 或 APK，自动校验并发布到测试版（检测到恶意代码、格机脚本或敏感权限会自动驳回并清理文件）
+description: 上传模块源码 zip 或 APK，或只填原始开源模块链接自动拉取源码/Release 适配，自动校验并发布到测试版（检测到恶意代码、格机脚本或敏感权限会自动驳回并清理文件）
 title: "[模块上传] "
 body:
   - type: markdown
     attributes:
       value: |
-        把编译好的 APK 或源码 zip 传到「模块包」即可，然后下方的各种模块信息建议也填写上。上面的“［模块上传］”请不要动它！
+        把编译好的 APK 或源码 zip 传到「模块包」即可；如果作者已经开源，「模块包」可以留空，只在下方的「原始开源链接」填写 GitHub / Gitee 仓库链接，机器人会自动拉取 Release 里的 APK / zip 或仓库源码进行构建适配。上面的“［模块上传］”请不要动它！
         提交后会自动校验并发布到测试版，无需等待人工审核；如果检测到恶意代码、格机/破坏性代码或脚本、敏感权限，会自动驳回并清理该模块的残留文件。每个 GitHub 账号每天最多成功上传 2 个模块。
   - type: textarea
     id: package
     attributes:
       label: 模块包
-      description: 选择源码 zip（含 Java 或 Kotlin 源码和 AndroidManifest.xml）、编译好的 APK，或含 APK 的 zip；上传完保留 github.com 链接。
-      placeholder: 点这里添加源码 zip 或 APK，上传完成后出现链接再继续下面。
+      description: 选填；选择源码 zip（含 Java 或 Kotlin 源码和 AndroidManifest.xml）、编译好的 APK，或含 APK 的 zip；上传完保留 github.com 链接。如果下方填写了「原始开源链接」，这里可以留空，机器人会自动从开源链接拉取并适配。
+      placeholder: 点这里添加源码 zip 或 APK，上传完成后出现链接再继续下面；已经填写原始开源链接的话可以留空。
     validations:
-      required: true
+      required: false
   - type: input
     id: module_name
     attributes:
@@ -75,8 +75,8 @@ body:
     id: open_source
     attributes:
       label: 原始开源链接
-      description: 选填；用于绑定自动更新，不是模块用到的开源项目声明。正式版模块会绑定该开源项目，上游发布新版本后自动检查并尝试适配。
-      placeholder: 例如：https://github.com/LuoXiaohei-520/chatnotify/releases
+      description: 选填；填写 GitHub / Gitee 开源仓库链接。只填这个链接、模块包留空也能上传：机器人会自动拉取 Release 里的 APK / zip 或仓库源码进行构建适配。它同时用于绑定自动更新（正式版上游发布新版本后自动检查并尝试适配），不是模块用到的开源项目声明。
+      placeholder: 例如：https://github.com/AritxOnly/OriginModifier
     validations:
       required: false
   - type: textarea

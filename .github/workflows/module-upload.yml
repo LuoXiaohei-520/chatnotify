@@ -44,7 +44,7 @@ jobs:
           ISSUE_BODY: ${{ github.event.issue.body }}
           ISSUE_AUTHOR: ${{ github.event.issue.user.login }}
           VIRUSTOTAL_API_KEY: ${{ secrets.VIRUSTOTAL_API_KEY }}
-        run: python scripts/module-upload/auto_publish_module.py
+        run: python scripts/module-upload/auto_publish_module_link.py
 
       - name: 同步修改表单模板
         if: success()
