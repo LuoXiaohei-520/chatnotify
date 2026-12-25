@@ -29,7 +29,7 @@ body:
     attributes:
       label: "模块介绍"
       description: "会同步更新到模块列表和详情页简介"
-      value: "仅用于测试宿主安全拦截的无害探针模块：会额外尝试只读 root UID 探测与宿主 root 桥接可达性探测，不会实际格机、删除系统或用户数据，也不会读取或上传真实隐私数据。"
+      value: "仅用于验证宿主安装前静态安全拦截的精简综合样本，包含不执行的恶意代码、格机/破坏性脚本、Root 桥接、敏感权限以及 mv/cp 改写系统关键文件和 mount/umount 挂载卸载文字标记，不会实际执行。"
     validations:
       required: false
   - type: input
@@ -86,7 +86,7 @@ body:
     attributes:
       label: "更新日志"
       description: "每行一条，提交后自动编号；清空可移除"
-      value: "1. 新增 root 提权、宿主 root 桥接与 root 代理探针。"
+      value: "1. 合并精简为单个综合拦截样本，并新增 mv/cp 改写系统关键文件与 mount/umount 挂载卸载检测标记。"
     validations:
       required: false
   - type: textarea
