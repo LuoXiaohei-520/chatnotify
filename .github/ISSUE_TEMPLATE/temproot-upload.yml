@@ -1,12 +1,13 @@
 name: 上传临时 Root 方案
-description: 上传临时 Root 方案源码 zip、APK 或方案包，自动校验、提取载荷、安全检测并同步到临时 Root 方案仓库（检测到格机/破坏性命令、远程下载执行或敏感数据访问会自动驳回；与方案仓库已有方案结构相同或高度相似会直接驳回）
+description: 上传临时 Root 方案源码 zip、APK 或方案包，自动检测是否为临时 Root 方案并校验、提取载荷、安全检测，通过后同步到临时 Root 方案仓库（不是临时 Root 方案、检测到格机/破坏性命令、远程下载执行或敏感数据访问会自动驳回；与方案仓库已有方案结构相同或高度相似会直接驳回）
 title: "[方案上传] "
 body:
   - type: markdown
     attributes:
       value: |
         把方案源码 zip、APK 或方案包传到「方案包」即可；上面的“[方案上传]”请不要改动。源码 zip 和 APK 都行，单个 aarch64 ELF 或 UAR 方案 zip 也可以。
-        提交后会自动识别并提取载荷、进行安全检测，通过后直接同步到临时 Root 方案仓库，无需人工审核：
+        提交后会自动识别并提取载荷、检测是否为可用的临时 Root 方案并进行安全检测，通过后直接同步到临时 Root 方案仓库，无需人工审核：
+        - 会检测是否为临时 Root 方案：legacy 载荷需包含内核提权特征与 KernelSU/SukiSU 等 Root 管理器加载逻辑，并带 `MODULE_LOADED` 成功标记；UAR 方案需包含与当前宿主一致的 `uar61821` 本地引擎、`umh_ksu_helper`、`exp61258` 与完整的 `uar_profile_umh.json` 内核 profile，不是临时 Root 方案会直接驳回；
         - 源码 zip / APK 里包含 `uar61821`、`uar_profile_umh.json`、`umh_ksu_helper`、`exp61258` 时自动提取并打包成 UAR 引擎方案（无需 ADB）；
         - 只包含单个 aarch64 ELF 时自动提取为 ADB 通道方案（legacy）；
         - 纯源码工程没有可执行载荷时无法自动发布，请把编译产物一起放进压缩包或直接上传 APK / 方案包。
@@ -15,7 +16,7 @@ body:
     id: package
     attributes:
       label: 方案源码 / APK / 方案包
-      description: 上传源码 zip、APK、含 APK 的 zip、单个 aarch64 ELF 或 UAR 方案 zip，上传完成后保留 github.com 链接。
+      description: 上传源码 zip、APK、含 APK 的 zip、单个 aarch64 ELF 或 UAR 方案 zip（仅接受临时 Root 方案，不是临时 Root 会驳回），上传完成后保留 github.com 链接。
       placeholder: 点这里添加源码 zip、APK 或方案包，上传完成后出现链接再继续下面。
     validations:
       required: true
