@@ -35,3 +35,10 @@ jobs:
           ISSUE_AUTHOR: ${{ github.event.issue.user.login }}
           GITEE_TEMPROOT_REPO: LuoXiaohei520/chatnotify-temproot-repo
         run: python /tmp/auto_publish_scheme.py
+
+      - name: 同步修改表单模板
+        if: success()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: python scripts/module-upload/sync_temproot_edit_templates.py
