@@ -101,6 +101,11 @@ def _is_duplicate_exempt(uploader: str, item: dict[str, Any]) -> bool:
     return login in owners or login in developers
 
 
+def is_admin_login(value: Any) -> bool:
+    login = _norm_login(value)
+    return bool(login) and login == _norm_login(ADMIN_LOGIN)
+
+
 def _is_update_authorized(uploader: str, item: dict[str, Any]) -> bool:
     login = _norm_login(uploader)
     return bool(login) and (login == _norm_login(ADMIN_LOGIN) or _is_duplicate_exempt(login, item))
@@ -382,7 +387,12 @@ def check_duplicate(meta: dict[str, Any], dex: bytes) -> None:
 
     for channel, existing_id, item in same_id_entries:
         old_code = item.get("versionCode")
-        if isinstance(old_code, int) and isinstance(candidate_code, int) and candidate_code < old_code:
+        if (
+            isinstance(old_code, int)
+            and isinstance(candidate_code, int)
+            and candidate_code < old_code
+            and not is_admin_login(uploader)
+        ):
             raise base.ModuleRejected(
                 "",
                 "beta",
