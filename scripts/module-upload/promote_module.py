@@ -169,7 +169,7 @@ def promote(module_id: str, beta_entry: dict[str, Any] | None = None) -> dict[st
         if isinstance(old_code, int):
             if meta["versionCode"] < old_code:
                 raise pub.PublishError(
-                    f"测试版版本号必须高于正式版当前版本（正式版 versionCode={old_code}，测试版 versionCode={meta['versionCode']}）"
+                    f"不允许降级：正式版当前 versionCode={old_code}，测试版 versionCode={meta['versionCode']} 更低，请联系管理员 @{OWNER_LOGIN} 处理"
                 )
             if meta["versionCode"] == old_code:
                 response = requests.get(
