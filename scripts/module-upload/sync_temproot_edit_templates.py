@@ -95,7 +95,17 @@ def build_template(item: dict[str, Any]) -> bytes:
     lines += field("input", "developer", "开发者", value=str(item.get("developer") or ""))
     lines += field("textarea", "author_link", "开发者关注链接", description="每行一个 http/https 链接；清空可移除", value="\n".join(links))
     lines += field("input", "device", "适用设备", value=str(item.get("device") or ""))
-    lines += field("input", "kernel", "支持的内核", description="必须与设备内核版本完全一致才允许下载", value=str(item.get("kernel") or ""), required=True)
+    kernels = [str(k).strip() for k in (item.get("kernels") or []) if str(k).strip()]
+    if not kernels:
+        kernels = [line.strip() for line in str(item.get("kernel") or "").splitlines() if line.strip()]
+    lines += field(
+        "textarea",
+        "kernel",
+        "支持的内核",
+        description="每行一个内核版本，方案适配几个内核就如实填写几个；必须与设备内核版本完全一致才允许下载",
+        value="\n".join(kernels),
+        required=True,
+    )
     lines += field("input", "warning", "风险提示", description="显示在方案列表和详情页的红色警告；清空可移除", value=str(item.get("warning") or ""))
     lines += field(
         "textarea",
