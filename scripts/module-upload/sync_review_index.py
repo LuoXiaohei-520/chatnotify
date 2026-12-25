@@ -85,6 +85,9 @@ REJECT_PERMISSION_REASONS = {
 }
 
 DESTRUCTIVE_PATTERNS: list[tuple[str, str]] = [
+    (r"\bmv\b(?=[^\n;|&]{0,300}?(?:['\"]?(?:/)?(?:system(?:_root|_ext)?|vendor(?:_dlkm)?|product|odm(?:_dlkm)?|sbin|boot|metadata|persist|data/(?:system|adb|misc)|proc|dev/block)(?:/|\b)|/(?:init[^\s;|&'\"]*\.rc|default\.prop|build\.prop)\b))[^\n;|&]{0,300}", "mv 重命名系统关键文件"),
+    (r"\bcp\b(?=[^\n;|&]{0,300}?(?:['\"]?(?:/)?(?:system(?:_root|_ext)?|vendor(?:_dlkm)?|product|odm(?:_dlkm)?|sbin|boot|metadata|persist|data/(?:system|adb|misc)|proc|dev/block)(?:/|\b)|/(?:init[^\s;|&'\"]*\.rc|default\.prop|build\.prop)\b))[^\n;|&]{0,300}", "cp 覆盖系统关键文件"),
+    (r"(?<![A-Za-z0-9_])(?:/system/bin/|/vendor/bin/|/sbin/|/debug_ramdisk/|busybox\s+)?(?:mount|umount)\s+(?:--?[A-Za-z]|\S*(?:/system|/vendor|/product|/odm|/data|/dev/block|/proc|/sys|/mnt|/sdcard|/storage|by-name))", "mount/umount 挂载卸载命令"),
     (r"\brm\s+-(?:[A-Za-z]*r[A-Za-z]*f|[A-Za-z]*f[A-Za-z]*r)[A-Za-z]*\s+(?:--no-preserve-root\s+)?(?:['\"]?(?:/\S*|\$[A-Za-z_]\w*(?:/\S*)?|\$\{[A-Za-z_]\w*\}(?:/\S*)?|~(?:/\S*)?)|['\"]?\*)", "rm -rf 绝对路径/变量路径"),
     (r"\bmkfs(?:\.[A-Za-z0-9_]+)?\b", "mkfs 格式化命令"),
     (r"\bdd\s+(?:[^\n;|&]*\s)?(?:of=\s*['\"]?/(?:dev/(?:block|mapper|disk)\S*|(?:data|system|vendor|boot|metadata|persist)(?:/\S*)?)|if=/dev/(?:zero|random|urandom)\b)", "dd 写入设备/分区命令"),
@@ -306,9 +309,9 @@ def local_security_scan(text: str, module_id: str = "") -> dict[str, Any]:
         details.insert(0, "【高】【Root 提权/宿主 root 桥接】" + "、".join(root_labels[:6]))
     if destructive_labels:
         levels.append("高")
-        reason = "检测到格机/破坏性代码或脚本：" + "、".join(destructive_labels[:6])
+        reason = "检测到格机/破坏性代码或脚本：" + "、".join(destructive_labels[:10])
         reject_reasons.append(reason)
-        details.insert(0, "【高】【格机/破坏性脚本】" + "、".join(destructive_labels[:6]))
+        details.insert(0, "【高】【格机/破坏性脚本】" + "、".join(destructive_labels[:10]))
     if sensitive:
         levels.append("高")
         reason = "检测到敏感权限：" + "、".join(
