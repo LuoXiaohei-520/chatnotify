@@ -1,0 +1,143 @@
+name: 上传临时 Root 方案
+description: 上传临时 Root 方案包，自动校验、安全检测并同步到临时 Root 方案仓库（检测到格机/破坏性命令、远程下载执行或敏感数据访问会自动驳回）
+title: "[方案上传] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        把方案包传到「方案包」即可；上面的“[方案上传]”请不要改动。提交后会自动校验并进行安全检测，通过后直接同步到临时 Root 方案仓库，无需人工审核。
+        方案包只接受单个 aarch64 ELF（需 ADB 通道）或包含 `uar61821`、`uar_profile_umh.json`、`umh_ksu_helper`、`exp61258` 的 zip（无需 ADB 的 UAR 引擎）。
+  - type: textarea
+    id: package
+    attributes:
+      label: 方案包
+      description: 上传单个 ELF 或方案 zip，上传完成后保留 github.com 链接。
+      placeholder: 点这里添加方案包，上传完成后出现链接再继续下面。
+    validations:
+      required: true
+  - type: input
+    id: scheme_id
+    attributes:
+      label: 方案标识
+      description: 选填；小写字母、数字、点、下划线、短横线。更新已有方案请填写原标识；不填则按内容自动生成。
+      placeholder: 例如：pd2546-6.12.58
+    validations:
+      required: false
+  - type: input
+    id: scheme_name
+    attributes:
+      label: 方案名称
+      description: 显示在方案列表和详情页。
+      placeholder: 例如：PD2546 · 6.12.58 临时 Root
+    validations:
+      required: true
+  - type: input
+    id: developer
+    attributes:
+      label: 开发者
+      description: 显示在方案列表和详情页，会附带前往关注按钮。
+      placeholder: 例如：酷安：@凉噎
+    validations:
+      required: false
+  - type: input
+    id: author_link
+    attributes:
+      label: 开发者关注链接
+      description: 选填；主页链接，多个用空格隔开，必须是 http/https 链接。
+      placeholder: 例如：https://www.coolapk.com/u/20024119
+    validations:
+      required: false
+  - type: input
+    id: device
+    attributes:
+      label: 适用设备
+      description: 选填；显示在方案信息中。
+      placeholder: 例如：iQOO 15 Ultra（PD2546）
+    validations:
+      required: false
+  - type: input
+    id: kernel
+    attributes:
+      label: 支持的内核
+      description: 必填；必须与设备内核版本完全一致才允许下载。
+      placeholder: 例如：6.12.58-android16-6-gdf8d34cadbf7-abogki584560711-4k
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本号
+      description: 必填；显示用版本名。
+      placeholder: 例如：1.23
+    validations:
+      required: true
+  - type: input
+    id: version_code
+    attributes:
+      label: 版本代码
+      description: 必填；正整数，用于判断更新。
+      placeholder: 例如：24
+    validations:
+      required: true
+  - type: dropdown
+    id: engine
+    attributes:
+      label: 执行方式
+      description: 单个 ELF 选“需 ADB（legacy）”；方案 zip 选“无需 ADB（uar-v19）”。
+      options:
+        - 需 ADB（legacy）
+        - 无需 ADB（uar-v19）
+    validations:
+      required: true
+  - type: input
+    id: managers
+    attributes:
+      label: 支持的管理器
+      description: 选填；用逗号分隔管理器标识，不填默认支持全部已适配管理器。
+      placeholder: 例如：kernelsu,sukisu,next,bakasu,yukisu,finasu,sukisu_nova
+    validations:
+      required: false
+  - type: input
+    id: warning
+    attributes:
+      label: 风险提示
+      description: 选填；显示在方案列表和详情页的红色警告。
+      placeholder: 例如：该方案失败率高，失败后需重试！
+    validations:
+      required: false
+  - type: input
+    id: scheme_summary
+    attributes:
+      label: 方案简介
+      description: 选填；显示在方案详情页顶部。
+      placeholder: 例如：适用于 iQOO 15 Ultra（PD2546）6.12.58 内核。
+    validations:
+      required: false
+  - type: textarea
+    id: scheme_description
+    attributes:
+      label: 方案说明
+      description: 选填；详细说明方案支持的 Root 管理器和执行流程。
+      placeholder: 例如：支持 KernelSU 官方及 SukiSU / KernelSU Next / SukiSU Nova 等管理器。
+    validations:
+      required: false
+  - type: textarea
+    id: open_source_declaration
+    attributes:
+      label: 开源项目声明
+      description: 选填；每行一条，格式：名称 | 链接 | 备注（备注可选），链接必须是 http/https。
+      placeholder: |
+        例如：
+        CVE-2026-99491 | https://github.com/Yunnian/CVE-2026-99491 | 原始漏洞利用项目
+    validations:
+      required: false
+  - type: textarea
+    id: changelog
+    attributes:
+      label: 更新日志
+      description: 选填；一行一条。
+      placeholder: |
+        例如：
+        1. 优化打链与收尾流程，整体提速。
+    validations:
+      required: false
