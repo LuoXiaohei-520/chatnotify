@@ -222,6 +222,15 @@ def payload_filename(entry: dict[str, Any]) -> str:
     return filename
 
 
+def kernels_of(entry: dict[str, Any]) -> list[str]:
+    raw = entry.get("kernels")
+    if isinstance(raw, list):
+        kernels = [str(k).strip() for k in raw if str(k).strip()]
+        if kernels:
+            return kernels
+    return [line.strip() for line in str(entry.get("kernel") or "").splitlines() if line.strip()]
+
+
 def list_index_commits(tmp: str, token: str) -> list[str]:
     output = git_run(["log", "--format=%H", "--", "schemes.json"], tmp, token)
     commits = [line.strip() for line in str(output).splitlines() if line.strip()]
@@ -279,7 +288,42 @@ def apply_edit_fields(current: dict[str, Any], body: str, scheme_id: str) -> tup
     apply_text("方案说明", "description", 4000)
     apply_text("开发者", "developer", 80)
     apply_text("适用设备", "device", 120)
-    apply_text("支持的内核", "kernel", 160, required=True)
+    kernel_text = section(body, "支持的内核")
+    if kernel_text is not None:
+        kernels: list[str] = []
+        for raw in kernel_text.replace("\r", "").splitlines():
+            line = raw.strip()
+            if line and line not in kernels:
+                kernels.append(line)
+        if not kernels:
+            raise AdminError("「支持的内核」不能为空")
+        if len(kernels) > 8:
+            raise AdminError("「支持的内核」最多 8 个")
+        if any(len(kernel) > 160 for kernel in kernels):
+            raise AdminError("「支持的内核」单个版本最多 160 个字")
+        old_kernels = kernels_of(current)
+        if kernels != old_kernels:
+            existing_payloads = current.get("payloads") if isinstance(current.get("payloads"), list) else []
+            if existing_payloads:
+                by_kernel = {str(p.get("kernel") or "").strip(): p for p in existing_payloads if isinstance(p, dict)}
+                missing = [kernel for kernel in kernels if kernel not in by_kernel]
+                if missing:
+                    raise AdminError("以下内核缺少对应载荷，不能只改内核列表：" + "、".join(missing))
+                selected = [copy.deepcopy(by_kernel[kernel]) for kernel in kernels]
+                primary = selected[0]
+                meta["kernels"] = kernels
+                meta["payloads"] = selected
+                meta["kernel"] = kernels[0]
+                meta["payloadUrl"] = primary.get("url")
+                meta["payloadSize"] = primary.get("size")
+                meta["payloadSha256"] = primary.get("sha256")
+            else:
+                if len(kernels) > 1:
+                    raise AdminError("多内核方案缺少对应载荷，不能通过修改表单新增内核")
+                meta["kernel"] = kernels[0]
+                meta.pop("kernels", None)
+                meta.pop("payloads", None)
+            changed.append("支持的内核")
     apply_text("风险提示", "warning", 160)
     apply_text("更新日志", "updateLog", 4000)
 
@@ -501,22 +545,30 @@ def do_unlist(scheme_id: str, token: str) -> str:
         current = find_scheme(index, scheme_id)
         if current is None:
             raise AdminError(f"方案仓库中没有方案 {scheme_id}")
+        def payload_filenames(entry: dict[str, Any]) -> set[str]:
+            names: set[str] = set()
+            if entry.get("payloadUrl"):
+                names.add(payload_filename(entry))
+            for variant in entry.get("payloads") or []:
+                if isinstance(variant, dict) and variant.get("url"):
+                    names.add(payload_filename({"payloadUrl": variant["url"]}))
+            return names
+
         protected: set[str] = set()
         for item in index.get("schemes", []):
-            if isinstance(item, dict) and item.get("id") != scheme_id and item.get("payloadUrl"):
+            if isinstance(item, dict) and item.get("id") != scheme_id:
                 try:
-                    protected.add(payload_filename(item))
+                    protected |= payload_filenames(item)
                 except AdminError:
                     continue
         own_files: set[str] = set()
-        if current.get("payloadUrl"):
-            own_files.add(payload_filename(current))
+        own_files |= payload_filenames(current)
         for sha in list_index_commits(tmp, token):
             hist = historical_index(tmp, sha, token)
             entry = find_scheme(hist or {}, scheme_id)
-            if entry and entry.get("payloadUrl"):
+            if entry:
                 try:
-                    own_files.add(payload_filename(entry))
+                    own_files |= payload_filenames(entry)
                 except AdminError:
                     continue
         index["schemes"] = [item for item in index.get("schemes", []) if item is not current]
