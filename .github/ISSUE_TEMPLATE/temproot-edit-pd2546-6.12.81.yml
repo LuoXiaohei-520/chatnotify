@@ -1,5 +1,5 @@
-name: "修改提权方案信息（PD2546 · 6.12.81 临时 Root）"
-description: "修改 PD2546 · 6.12.81 临时 Root 的展示信息（仅管理员）"
+name: "修改提权方案信息（PD2546 · 双内核临时 Root）"
+description: "修改 PD2546 · 双内核临时 Root 的展示信息（仅管理员）"
 title: "[方案修改] pd2546-6.12.81"
 body:
   - type: markdown
@@ -20,7 +20,7 @@ body:
     attributes:
       label: "方案名称"
       description: "显示在方案列表和详情页"
-      value: "PD2546 · 6.12.81 临时 Root"
+      value: "PD2546 · 双内核临时 Root"
     validations:
       required: true
   - type: textarea
@@ -28,7 +28,7 @@ body:
     attributes:
       label: "方案简介"
       description: "显示在方案详情页顶部"
-      value: "适用于 iQOO 15 Ultra（PD2546）6.12.81 内核，通过 Shizuku 或 Stellar 的 ADB shell 通道提权。"
+      value: "适用于 iQOO 15 Ultra（PD2546）的 6.12.58 / 6.12.81 内核，按本机内核自动选择对应专用载荷，通过 Shizuku 或 Stellar 的 ADB shell 通道提权。"
     validations:
       required: false
   - type: textarea
@@ -61,12 +61,12 @@ body:
       value: "iQOO 15 Ultra（PD2546）"
     validations:
       required: false
-  - type: input
+  - type: textarea
     id: kernel
     attributes:
       label: "支持的内核"
-      description: "必须与设备内核版本完全一致才允许下载"
-      value: "6.12.81-android16-6-g84df9a467c3b-abogki592481371-4k"
+      description: "每行一个内核版本，方案适配几个内核就如实填写几个；必须与设备内核版本完全一致才允许下载"
+      value: "6.12.58-android16-6-gdf8d34cadbf7-abogki584560711-4k\n6.12.81-android16-6-g84df9a467c3b-abogki592481371-4k"
     validations:
       required: true
   - type: input
@@ -89,6 +89,6 @@ body:
     attributes:
       label: "更新日志"
       description: "显示在方案详情页的更新日志；清空可移除"
-      value: "1. 同步上游 v1.24：双内核自动识别，App 按系统内核自动选择 6.12.58 / 6.12.81 专用载荷并校验对应 SHA-256。\n2. 6.12.81 专用载荷与 v1.23 逐字节一致（f1785021…），已按 v1.24 核对；6.12.81 载荷不可用于 6.12.58 内核。"
+      value: "1. 双内核自动识别：按 profile 宏分别编译 6.12.81 / 6.12.58 两套专用载荷（W61258_PROFILE_61258），App 按 uname -r 自动选择对应载荷并校验各自 SHA-256，其它内核直接拒绝。\n2. 6.12.81 适配新内核符号：按 boot.img 重新提取 324 条 KO 导入地址表及 KASLR / cred 相关常量，载荷 f1785021…；6.12.58 载荷与 v1.22 逐字节一致（d72968b2…）。"
     validations:
       required: false

@@ -60,11 +60,11 @@ body:
       value: "安全检测样本（不区分机型）"
     validations:
       required: false
-  - type: input
+  - type: textarea
     id: kernel
     attributes:
       label: "支持的内核"
-      description: "必须与设备内核版本完全一致才允许下载"
+      description: "每行一个内核版本，方案适配几个内核就如实填写几个；必须与设备内核版本完全一致才允许下载"
       value: "不限（仅安全检测）"
     validations:
       required: true
