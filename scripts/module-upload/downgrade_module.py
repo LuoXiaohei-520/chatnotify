@@ -145,6 +145,9 @@ def find_downgrade_target(
         if entry is None or entry.get("versionCode") != code:
             continue
         restored = dict(entry)
+        for key in ("uploader", "upstreamUrl", "authorLinks"):
+            if key not in restored and current.get(key) not in (None, "", []):
+                restored[key] = current[key]
         restored["size"] = len(raw)
         restored["md5"] = hashlib.md5(raw).hexdigest()
         restored["downloadUrl"] = f"{pub.DOWNLOAD_BASE}/{module_id}.zip"
