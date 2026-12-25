@@ -20,22 +20,39 @@ def publish_with_duplicate_check(pub, publish_func, meta, dex, changelog):
     return _ORIGINAL_PUBLISH_WITH_ATOMIC_INDEX(pub, publish_func, meta, dex, changelog)
 
 
-def format_rejected_with_duplicate(reason="", cleanup=None, *, automatic=False):
-    if automatic and str(reason).startswith("与已有模块重复"):
+def format_rejected_with_policy(reason="", cleanup=None, *, automatic=False):
+    text = str(reason or "")
+    if automatic and text.startswith("与已有模块重复"):
         return "\n".join([
             "## 模块已驳回：重复上传",
             "",
             "检测到本次上传的模块与正式版或测试版仓库中的已有模块结构相同或高度相似，已直接驳回；不会发布到测试版，也不会改动原有模块。",
             "",
-            f"- 驳回原因：{reason}",
+            f"- 驳回原因：{text}",
             "",
-            "请确认是否为本人原创模块；如需更新已有模块，请使用原模块编号提交新版本。",
+            "如果这是你的原创模块，请使用原模块编号提交更新；如需更新已有模块，请联系管理员 @" + str(base.OWNER_LOGIN) + "。",
+        ])
+    if automatic and text.startswith("不允许降级"):
+        return "\n".join([
+            "## 模块已驳回：不允许降级",
+            "",
+            f"- 驳回原因：{text}",
+            "",
+            f"不能把模块从最新版本降级到旧版本；如需降级，请联系管理员 @{base.OWNER_LOGIN} 处理。",
+        ])
+    if automatic and text.startswith("无权更新已有模块"):
+        return "\n".join([
+            "## 模块已驳回：无权更新",
+            "",
+            f"- 驳回原因：{text}",
+            "",
+            f"只有原上传者、原始开源项目开发者或管理员可以更新已有模块；如需变更，请联系管理员 @{base.OWNER_LOGIN}。",
         ])
     return _ORIGINAL_FORMAT_REJECTED(reason, cleanup, automatic=automatic)
 
 
 atomic_index.publish_with_atomic_index = publish_with_duplicate_check
-base.format_rejected = format_rejected_with_duplicate
+base.format_rejected = format_rejected_with_policy
 
 
 def extract_attachment_urls_with_link(body: str) -> list[str]:
