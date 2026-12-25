@@ -1,5 +1,5 @@
 name: 上传临时 Root 方案
-description: 上传临时 Root 方案源码 zip、APK 或方案包，自动校验、提取载荷、安全检测并同步到临时 Root 方案仓库（检测到格机/破坏性命令、远程下载执行或敏感数据访问会自动驳回）
+description: 上传临时 Root 方案源码 zip、APK 或方案包，自动校验、提取载荷、安全检测并同步到临时 Root 方案仓库（检测到格机/破坏性命令、远程下载执行或敏感数据访问会自动驳回；与方案仓库已有方案结构相同或高度相似会直接驳回）
 title: "[方案上传] "
 body:
   - type: markdown
@@ -10,6 +10,7 @@ body:
         - 源码 zip / APK 里包含 `uar61821`、`uar_profile_umh.json`、`umh_ksu_helper`、`exp61258` 时自动提取并打包成 UAR 引擎方案（无需 ADB）；
         - 只包含单个 aarch64 ELF 时自动提取为 ADB 通道方案（legacy）；
         - 纯源码工程没有可执行载荷时无法自动发布，请把编译产物一起放进压缩包或直接上传 APK / 方案包。
+        上传内容还会与方案仓库已有方案比对，载荷完全相同或结构高度相似会直接驳回并说明重复对象（同一方案标识的版本更新视为正常迭代，不拦截）。
   - type: textarea
     id: package
     attributes:
