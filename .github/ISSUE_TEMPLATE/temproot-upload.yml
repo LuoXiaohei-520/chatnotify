@@ -1,18 +1,21 @@
 name: 上传临时 Root 方案
-description: 上传临时 Root 方案包，自动校验、安全检测并同步到临时 Root 方案仓库（检测到格机/破坏性命令、远程下载执行或敏感数据访问会自动驳回）
+description: 上传临时 Root 方案源码 zip、APK 或方案包，自动校验、提取载荷、安全检测并同步到临时 Root 方案仓库（检测到格机/破坏性命令、远程下载执行或敏感数据访问会自动驳回）
 title: "[方案上传] "
 body:
   - type: markdown
     attributes:
       value: |
-        把方案包传到「方案包」即可；上面的“[方案上传]”请不要改动。提交后会自动校验并进行安全检测，通过后直接同步到临时 Root 方案仓库，无需人工审核。
-        方案包只接受单个 aarch64 ELF（需 ADB 通道）或包含 `uar61821`、`uar_profile_umh.json`、`umh_ksu_helper`、`exp61258` 的 zip（无需 ADB 的 UAR 引擎）。
+        把方案源码 zip、APK 或方案包传到「方案包」即可；上面的“[方案上传]”请不要改动。源码 zip 和 APK 都行，单个 aarch64 ELF 或 UAR 方案 zip 也可以。
+        提交后会自动识别并提取载荷、进行安全检测，通过后直接同步到临时 Root 方案仓库，无需人工审核：
+        - 源码 zip / APK 里包含 `uar61821`、`uar_profile_umh.json`、`umh_ksu_helper`、`exp61258` 时自动提取并打包成 UAR 引擎方案（无需 ADB）；
+        - 只包含单个 aarch64 ELF 时自动提取为 ADB 通道方案（legacy）；
+        - 纯源码工程没有可执行载荷时无法自动发布，请把编译产物一起放进压缩包或直接上传 APK / 方案包。
   - type: textarea
     id: package
     attributes:
-      label: 方案包
-      description: 上传单个 ELF 或方案 zip，上传完成后保留 github.com 链接。
-      placeholder: 点这里添加方案包，上传完成后出现链接再继续下面。
+      label: 方案源码 / APK / 方案包
+      description: 上传源码 zip、APK、含 APK 的 zip、单个 aarch64 ELF 或 UAR 方案 zip，上传完成后保留 github.com 链接。
+      placeholder: 点这里添加源码 zip、APK 或方案包，上传完成后出现链接再继续下面。
     validations:
       required: true
   - type: input
@@ -83,8 +86,9 @@ body:
     id: engine
     attributes:
       label: 执行方式
-      description: 单个 ELF 选“需 ADB（legacy）”；方案 zip 选“无需 ADB（uar-v19）”。
+      description: 默认选“自动识别”即可；也可手动指定（单个 ELF 选“需 ADB（legacy）”，UAR 方案 zip 选“无需 ADB（uar-v19）”）。
       options:
+        - 自动识别（推荐）
         - 需 ADB（legacy）
         - 无需 ADB（uar-v19）
     validations:
