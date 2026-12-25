@@ -43,6 +43,67 @@ GENERATED_PREFIXES = (
     "Lorg/apache/",
 )
 MAX_MODULE_BYTES = 20 * 1024 * 1024
+ADMIN_LOGIN = "LuoXiaohei-520"
+RESERVED_ACCOUNTS = {
+    "about", "explore", "features", "login", "marketplace", "orgs", "organizations",
+    "pricing", "repos", "settings", "signup", "sponsors", "topics", "users",
+}
+
+
+def _norm_login(value: Any) -> str:
+    return str(value or "").strip().lstrip("@").strip().lower()
+
+
+def _url_accounts(value: Any) -> set[str]:
+    if not isinstance(value, str):
+        return set()
+    try:
+        parsed = urlparse(value.strip())
+    except ValueError:
+        return set()
+    host = parsed.netloc.lower().split(":")[0]
+    if host not in ("github.com", "www.github.com", "gitee.com", "www.gitee.com"):
+        return set()
+    parts = [part for part in parsed.path.split("/") if part]
+    if not parts:
+        return set()
+    account = _norm_login(parts[0])
+    if not account or account in RESERVED_ACCOUNTS:
+        return set()
+    return {account}
+
+
+def _entry_identities(item: dict[str, Any]) -> tuple[set[str], set[str]]:
+    """返回 (原上传者账号集合, 原始开源链接/主页开发者账号集合)。"""
+    owners: set[str] = set()
+    uploader = _norm_login(item.get("uploader"))
+    if uploader:
+        owners.add(uploader)
+    developers: set[str] = set()
+    developers |= _url_accounts(item.get("upstreamUrl"))
+    for raw in item.get("authorLinks") or []:
+        if isinstance(raw, dict):
+            developers |= _url_accounts(raw.get("url"))
+            platform = str(raw.get("platform") or "").strip().lower()
+            handle = _norm_login(raw.get("handle"))
+            if handle and platform in ("github", "gitee"):
+                developers.add(handle)
+        elif isinstance(raw, str):
+            developers |= _url_accounts(raw)
+    return owners, developers
+
+
+def _is_duplicate_exempt(uploader: str, item: dict[str, Any]) -> bool:
+    login = _norm_login(uploader)
+    if not login:
+        return False
+    owners, developers = _entry_identities(item)
+    return login in owners or login in developers
+
+
+def _is_update_authorized(uploader: str, item: dict[str, Any]) -> bool:
+    login = _norm_login(uploader)
+    return bool(login) and (login == _norm_login(ADMIN_LOGIN) or _is_duplicate_exempt(login, item))
 
 
 def _read_uleb128(data: bytes, offset: int) -> tuple[int, int]:
@@ -298,9 +359,12 @@ def _load_existing(item: dict[str, Any]) -> tuple[dict[str, Any], bytes]:
 
 
 def check_duplicate(meta: dict[str, Any], dex: bytes) -> None:
-    """与正式版、测试版已有模块比对；命中重复则抛出 ModuleRejected 由上传流程驳回。"""
+    """先校验同编号更新的权限和是否降级，再与正式版、测试版其他模块比对重复。"""
     candidate_id = str(meta.get("id") or "").strip()
     candidate_name = str(meta.get("name") or candidate_id)
+    uploader = str(meta.get("uploader") or os.environ.get("ISSUE_AUTHOR", "")).strip()
+    candidate_code = meta.get("versionCode")
+    same_id_entries: list[tuple[str, str, dict[str, Any]]] = []
     targets: list[tuple[str, str, dict[str, Any]]] = []
     for channel, repo, branch in (("正式版", STABLE_REPO, STABLE_BRANCH), ("测试版", BETA_REPO, BETA_BRANCH)):
         try:
@@ -309,9 +373,30 @@ def check_duplicate(meta: dict[str, Any], dex: bytes) -> None:
             raise base.PublishError(f"重复检测读取{channel}索引网络失败：{exc}") from exc
         for item in modules:
             existing_id = str(item.get("id") or "").strip()
-            if not existing_id or existing_id == candidate_id:
+            if not existing_id:
                 continue
-            targets.append((channel, existing_id, item))
+            if existing_id == candidate_id:
+                same_id_entries.append((channel, existing_id, item))
+            else:
+                targets.append((channel, existing_id, item))
+
+    for channel, existing_id, item in same_id_entries:
+        old_code = item.get("versionCode")
+        if isinstance(old_code, int) and isinstance(candidate_code, int) and candidate_code < old_code:
+            raise base.ModuleRejected(
+                "",
+                "beta",
+                f"不允许降级：模块 `{existing_id}` 在{channel}当前版本为 versionCode={old_code}，"
+                f"本次上传的是旧版本 versionCode={candidate_code}，请联系管理员 @{ADMIN_LOGIN} 处理",
+            )
+        if not _is_update_authorized(uploader, item):
+            raise base.ModuleRejected(
+                "",
+                "beta",
+                f"无权更新已有模块：`{existing_id}` 仅原上传者、原始开源项目开发者或管理员可以更新，"
+                f"请使用原上传账号，或联系管理员 @{ADMIN_LOGIN} 处理",
+            )
+
     if not targets:
         return
     matches: list[str] = []
@@ -333,15 +418,20 @@ def check_duplicate(meta: dict[str, Any], dex: bytes) -> None:
                     f"重复检测解析{channel}已有模块「{item.get('name') or existing_id}」失败：{exc}"
                 ) from exc
             result = similarity(meta, dex, existing_meta, existing_dex)
-            if result["duplicate"]:
-                reasons = "、".join(result["reasons"])
-                matches.append(
-                    f"{channel}「{existing_meta.get('name') or existing_id}」（`{existing_id}`）：{reasons}"
-                )
+            if not result["duplicate"]:
+                continue
+            ownership = dict(existing_meta)
+            ownership.update({key: value for key, value in item.items() if value not in (None, "", [])})
+            if _is_duplicate_exempt(uploader, ownership):
+                continue
+            reasons = "、".join(result["reasons"])
+            matches.append(
+                f"{channel}「{existing_meta.get('name') or existing_id}」（`{existing_id}`）：{reasons}"
+            )
     if matches:
         # 不传 candidate_id，避免驳回流程清理掉与上传模块同名的既有模块文件。
         raise base.ModuleRejected(
             "",
             "beta",
-            f"与已有模块重复，已驳回上传：「{candidate_name}」（`{candidate_id}`）{('；' + '；'.join(matches[:4]))}",
+            f"与已有模块重复，已驳回上传：「{candidate_name}」（`{candidate_id}`）；{'；'.join(matches[:4])}",
         )
