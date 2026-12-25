@@ -1,0 +1,94 @@
+name: "修改提权方案信息（PD2546 · 6.12.81 临时 Root）"
+description: "修改 PD2546 · 6.12.81 临时 Root 的展示信息（仅管理员）"
+title: "[方案修改] pd2546-6.12.81"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        已自动填入当前保存的方案信息，直接修改需要变更的字段后提交即可。
+        未改动的字段保持原样；清空可选字段会移除对应信息（方案名称和支持的内核不能为空）。
+  - type: input
+    id: scheme_id
+    attributes:
+      label: "方案标识"
+      description: "请勿修改；与修改标题保持一致"
+      value: "pd2546-6.12.81"
+    validations:
+      required: true
+  - type: input
+    id: scheme_name
+    attributes:
+      label: "方案名称"
+      description: "显示在方案列表和详情页"
+      value: "PD2546 · 6.12.81 临时 Root"
+    validations:
+      required: true
+  - type: textarea
+    id: scheme_summary
+    attributes:
+      label: "方案简介"
+      description: "显示在方案详情页顶部"
+      value: "适用于 iQOO 15 Ultra（PD2546）6.12.81 内核，通过 Shizuku 或 Stellar 的 ADB shell 通道提权。"
+    validations:
+      required: false
+  - type: textarea
+    id: scheme_description
+    attributes:
+      label: "方案说明"
+      description: "显示在方案详情页的方案说明"
+      value: "支持 KernelSU 官方及 SukiSU / KernelSU Next / ReSukiSU / YukiSU / FinaSU / SukiSU Nova 等管理器；一键 Root 自动完成打链与 userspace 收尾。"
+    validations:
+      required: false
+  - type: input
+    id: developer
+    attributes:
+      label: "开发者"
+      value: "酷安：@凉噎"
+    validations:
+      required: false
+  - type: textarea
+    id: author_link
+    attributes:
+      label: "开发者关注链接"
+      description: "每行一个 http/https 链接；清空可移除"
+      value: "https://www.coolapk.com/u/20024119"
+    validations:
+      required: false
+  - type: input
+    id: device
+    attributes:
+      label: "适用设备"
+      value: "iQOO 15 Ultra（PD2546）"
+    validations:
+      required: false
+  - type: input
+    id: kernel
+    attributes:
+      label: "支持的内核"
+      description: "必须与设备内核版本完全一致才允许下载"
+      value: "6.12.81-android16-6-g84df9a467c3b-abogki592481371-4k"
+    validations:
+      required: true
+  - type: input
+    id: warning
+    attributes:
+      label: "风险提示"
+      description: "显示在方案列表和详情页的红色警告；清空可移除"
+    validations:
+      required: false
+  - type: textarea
+    id: open_source_declaration
+    attributes:
+      label: "开源项目声明"
+      description: "每行一条「名称 | 链接 | 备注」；清空可移除"
+      value: "CVE-2026-99491 | https://github.com/Yunnian/CVE-2026-99491"
+    validations:
+      required: false
+  - type: textarea
+    id: changelog
+    attributes:
+      label: "更新日志"
+      description: "显示在方案详情页的更新日志；清空可移除"
+      value: "1. 移植到 6.12.81 内核（6.12.81-android16-6-g84df9a467c3b-abogki592481371-4k），重新适配全部内核符号与偏移。\n2. 更新目标内核识别，适配 6.12.81 设备环境。"
+    validations:
+      required: false
