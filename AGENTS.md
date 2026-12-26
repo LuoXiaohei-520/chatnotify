@@ -112,3 +112,10 @@
 - verify 必须检查新上游新增的关键类、设置项、页面与选项（例如 FucSuperX 4.4.1 的 `LauncherRecents`、`RecentsConfig`、`IosLayout`、`SbWifiGeometry`、`recents_*`、`sb_capsule_ios_*`、`sb_capsule_wifi_style`、`sb_capsule_gap`、`recents` 页面和 `sb_capsule_style=5`），并继续检查热切换标记。
 - `notify_issue` 向已存在 Issue 追加评论前必须比对已有评论正文，相同失败正文只保留一条；重试仍可继续执行，但不得每 6 小时重复刷屏。
 - 回归门禁：每次更新快照后本地用 `fucsuperx.py` 构建并运行 `fucsuperx_verify.py`；发布后回读测试版 `modules.json` 与模块 zip，确认版本、size/md5、settings/pages、`hotToggle` 与简介一致。
+
+## 16. 扩展模块上传/编辑/降级/转正/下架必须按不可变 GitHub 数字 ID 鉴权
+
+- 管理员只认 GitHub 不可变数字 ID `364814996`（登录名 `LuoXiaohei-520` 仅用于展示/@）；编辑、降级、下架必须同时校验 Issue 作者 ID 与触发操作的 `ACTOR_ID` 均为管理员 ID，缺少 ID 一律拒绝，不得再只比对登录名。上传 Issue 的 `ISSUE_AUTHOR_ID` 必须等于 `ACTOR_ID`，或 `ACTOR_ID` 为管理员（管理员可代为编辑发布）；`uploaderId` 始终取自 Issue 作者 ID，不信任模块包/用户输入。
+- 模块更新查重豁免与 `check_duplicate` 只认 `uploaderId` 与管理员在「维护者 GitHub 账号」里显式绑定的 `maintainers[].id`（最多 20 个，仅管理员可通过模块修改表单用数字 ID 或「用户名 | 数字ID」绑定）；「开发者关注链接」「原始开源链接」只展示或绑定自动更新，不再作为更新权限或查重豁免依据。已有模块上传、转正、降级、编辑都必须保留线上索引中的 `uploader/uploaderId/maintainers`，不得被模块包里的值覆盖。转正到正式版若正式版已有该模块，还必须校验操作者是正式版条目的维护者或管理员。
+- 上传附件只允许 `https://github.com/user-attachments/`、GitHub 仓库 `assets/releases/raw/archive`、`user-images/private-user-images/objects.githubusercontent.com` 及固定 Gitee 模块仓库 raw 前缀；下载绝不携带 `Authorization`，禁用自动重定向，逐跳校验重定向目标（仅放行 raw/release-assets/github-releases 等可信主机）；`github.com:443@evil.com` 等 userinfo 伪装、`..`/编码穿越、fragment 与反斜杠全部拒绝。原始开源链接只允许 `https://` 的 GitHub/Gitee 仓库，`link_source.py` 的下载与 `_zip_repo` 同样不带 token、不放行任意重定向域名并跳过符号链接。
+- 黑名单 `.github/upload-blocklist.json` 必须优先按 `id:<数字ID>` 记录和查询，同时兼容旧登录名键，防止改名绕过；Issue 模板中 `模块上传` 与 `模块修改` 必须保留「维护者 GitHub 账号」字段，`sync_edit_templates.py` 负责把线上模块的维护者同步进 `module-edit-*.yml`；所有模块相关 workflow 必须传递 `ISSUE_AUTHOR_ID` 与 `ACTOR_ID`，`admin-verify.yml` 按 Issue 作者数字 ID 判定。回归门禁：`verify_source_builder.py` 必须断言附件 URL 白名单、数字 ID 鉴权与 workflow 传递身份编号。

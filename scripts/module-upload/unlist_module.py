@@ -17,7 +17,6 @@ import requests
 import atomic_index as atomic
 import publish_module as base
 
-OWNER_LOGIN = "LuoXiaohei-520"
 TITLE_RE = re.compile(r"^\[模块下架\]\s*(stable|beta):([A-Za-z0-9_-]{1,48})\s*$")
 REPOS = {
     "stable": "LuoXiaohei520/chatnotify-modules",
@@ -119,12 +118,7 @@ def main() -> int:
         if not match:
             raise base.PublishError("下架标题格式不正确，应为「[模块下架] 通道:模块编号」")
         channel, module_id = match.group(1), match.group(2)
-        author = str((issue.get("user") or {}).get("login") or "").strip()
-        actor = os.environ.get("ACTOR", "").strip()
-        if author != OWNER_LOGIN or (actor and actor != OWNER_LOGIN):
-            raise base.PublishError(
-                f"仅管理员账号 @{OWNER_LOGIN} 可以下架模块（当前提交账号：@{author or actor or '未知'}）"
-            )
+        author = base.require_owner_identity(issue, "下架模块")
         if not base.GITEE_TOKEN:
             raise base.PublishError("服务端未配置 GITEE_TOKEN，无法下架模块")
         repo = REPOS[channel]

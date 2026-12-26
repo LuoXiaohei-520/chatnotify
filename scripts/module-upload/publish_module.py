@@ -20,7 +20,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, unquote, urljoin, urlparse
 
 import requests
 
@@ -44,10 +44,162 @@ MAX_UPLOAD_BYTES = 80 * 1024 * 1024
 MAX_MODULE_BYTES = 20 * 1024 * 1024
 MAX_DEX_BYTES = 20 * 1024 * 1024
 CHATNOTIFY_PLUGIN_DESC = "Lcom/liquidglass/chatnotify/plugin/ChatNotifyPlugin;"
+OWNER_LOGIN = "LuoXiaohei-520"
+OWNER_ID = "364814996"
+MAX_MAINTAINERS = 20
+IDENTITY_KEYS = ("uploader", "uploaderId", "maintainers")
+ATTACHMENT_HOSTS = {
+    "user-images.githubusercontent.com",
+    "private-user-images.githubusercontent.com",
+    "objects.githubusercontent.com",
+}
+ATTACHMENT_REDIRECT_HOSTS = ATTACHMENT_HOSTS | {
+    "raw.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "github-releases.githubusercontent.com",
+}
+GITEE_SAMPLE_PREFIX = "/LuoXiaohei520/chatnotify-modules-beta/raw/"
+GITHUB_REPO_PATH_RE = re.compile(
+    r"^/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(?:assets|releases|raw|archive)(?:/|$)"
+)
 
 
 class PublishError(Exception):
     pass
+
+
+def norm_user_id(value: Any) -> str:
+    text = str(value or "").strip()
+    return text if text.isdigit() and 0 < len(text) <= 20 else ""
+
+
+def is_admin_user_id(value: Any) -> bool:
+    return norm_user_id(value) == OWNER_ID
+
+
+def current_actor_id() -> str:
+    return norm_user_id(os.environ.get("ACTOR_ID", ""))
+
+
+def normalize_maintainers(value: Any) -> list[dict[str, str]]:
+    entries: list[dict[str, str]] = []
+    seen: set[str] = set()
+    items = value if isinstance(value, list) else []
+    for raw in items:
+        if isinstance(raw, dict):
+            uid = norm_user_id(raw.get("id"))
+            login = str(raw.get("login") or "").strip().lstrip("@")
+        else:
+            uid = norm_user_id(raw)
+            login = ""
+        if not uid or uid in seen:
+            continue
+        seen.add(uid)
+        entries.append({"id": uid, "login": login} if login else {"id": uid})
+        if len(entries) >= MAX_MAINTAINERS:
+            break
+    return entries
+
+
+def maintainer_ids(item: dict[str, Any]) -> set[str]:
+    ids: set[str] = set()
+    uploader_id = norm_user_id(item.get("uploaderId"))
+    if uploader_id:
+        ids.add(uploader_id)
+    for raw in normalize_maintainers(item.get("maintainers")):
+        ids.add(norm_user_id(raw.get("id")))
+    return ids
+
+
+def identity_from_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    identity: dict[str, Any] = {}
+    uploader = str(entry.get("uploader") or "").strip()
+    if uploader:
+        identity["uploader"] = uploader
+    uploader_id = norm_user_id(entry.get("uploaderId"))
+    if uploader_id:
+        identity["uploaderId"] = uploader_id
+    maintainers = normalize_maintainers(entry.get("maintainers"))
+    if maintainers:
+        identity["maintainers"] = maintainers
+    return identity
+
+
+def apply_identity_to_meta(meta: dict[str, Any], entry: dict[str, Any]) -> None:
+    for key in IDENTITY_KEYS:
+        meta.pop(key, None)
+    meta.update(identity_from_entry(entry))
+
+
+def is_allowed_attachment_url(value: Any, redirect: bool = False) -> bool:
+    try:
+        parsed = urlparse(str(value or "").strip())
+        host = (parsed.hostname or "").lower()
+    except ValueError:
+        return False
+    if parsed.scheme != "https" or parsed.username or parsed.password or parsed.fragment:
+        return False
+    path = unquote(parsed.path)
+    if "\\" in path or ".." in path.split("/") or any(ord(ch) < 32 for ch in path):
+        return False
+    if host == "github.com":
+        return path.startswith("/user-attachments/") or bool(GITHUB_REPO_PATH_RE.match(path))
+    if host == "gitee.com":
+        return path.startswith(GITEE_SAMPLE_PREFIX)
+    if host in ATTACHMENT_HOSTS:
+        return True
+    return redirect and host in ATTACHMENT_REDIRECT_HOSTS
+
+
+def download_safe_url(
+    url: str,
+    validator: Any,
+    *,
+    label: str = "模块包",
+    timeout: int = 90,
+    max_bytes: int = MAX_UPLOAD_BYTES,
+) -> bytes:
+    current = str(url or "").strip()
+    for hop in range(7):
+        if hop >= 6:
+            raise PublishError(f"{label}下载重定向次数过多")
+        if not validator(current, hop > 0):
+            raise PublishError(f"{label}链接不是受信任的地址，已驳回")
+        try:
+            response = requests.get(
+                current,
+                headers={"User-Agent": "ChatNotify-Module-Intake"},
+                timeout=timeout,
+                allow_redirects=False,
+                stream=True,
+            )
+        except requests.RequestException as exc:
+            raise PublishError(f"{label}下载失败：{exc}") from exc
+        try:
+            if response.status_code in (301, 302, 303, 307, 308):
+                location = response.headers.get("Location")
+                if not location:
+                    raise PublishError(f"{label}下载重定向缺少目标地址")
+                current = urljoin(current, location)
+                continue
+            if response.status_code != 200:
+                raise PublishError(f"{label}下载失败（HTTP {response.status_code}）")
+            chunks: list[bytes] = []
+            total = 0
+            for chunk in response.iter_content(64 * 1024):
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > max_bytes:
+                    raise PublishError(f"{label}超过 80MB 上限")
+                chunks.append(chunk)
+            data = b"".join(chunks)
+            if not data:
+                raise PublishError(f"{label}为空")
+            return data
+        finally:
+            response.close()
+    raise PublishError(f"{label}下载重定向次数过多")
 
 
 class ModuleRejected(PublishError):
@@ -269,6 +421,12 @@ def apply_form_metadata(meta: dict[str, Any], issue_body: str) -> None:
         meta["uploader"] = uploader
     elif isinstance(meta.get("uploader"), str):
         meta["uploader"] = meta["uploader"].strip()
+    uploader_id = norm_user_id(os.environ.get("ISSUE_AUTHOR_ID"))
+    if uploader_id:
+        meta["uploaderId"] = uploader_id
+    else:
+        meta.pop("uploaderId", None)
+    meta.pop("maintainers", None)
 
 
 def extract_attachment_urls(body: str) -> list[str]:
@@ -277,27 +435,20 @@ def extract_attachment_urls(body: str) -> list[str]:
     filtered = []
     for url in urls:
         url = url.rstrip(".,;")
-        if any(host in url for host in (
-            "github.com/user-attachments/",
-            "user-images.githubusercontent.com/",
-            "private-user-images.githubusercontent.com/",
-            "github.com/",  # release/raw fallback links
-            "gitee.com/LuoXiaohei520/chatnotify-modules-beta/raw/",  # 仓库内测试样例
-        )):
+        if is_allowed_attachment_url(url):
             filtered.append(url)
     return list(dict.fromkeys(filtered))
 
 
-def download_attachment(url: str, gh_token: str) -> bytes:
-    headers = {"User-Agent": "ChatNotify-Module-Intake"}
-    if gh_token:
-        headers["Authorization"] = f"Bearer {gh_token}"
-    response = requests.get(url, headers=headers, timeout=90, allow_redirects=True)
-    if response.status_code != 200:
-        raise PublishError(f"模块包下载失败（HTTP {response.status_code}）")
-    if len(response.content) > MAX_UPLOAD_BYTES:
-        raise PublishError("上传文件超过 80MB 上限")
-    return response.content
+def download_attachment(url: str, gh_token: str = "") -> bytes:
+    del gh_token  # 附件下载绝不携带 GitHub token
+    return download_safe_url(
+        url,
+        lambda current, redirect: is_allowed_attachment_url(current, redirect=redirect),
+        label="模块包",
+        timeout=90,
+        max_bytes=MAX_UPLOAD_BYTES,
+    )
 
 
 def parse_module_files(meta_bytes: bytes, dex: bytes) -> tuple[dict[str, Any], bytes]:
@@ -2045,6 +2196,17 @@ def validate_meta(meta: dict[str, Any]) -> None:
         uploader = meta.get("uploader")
         if not isinstance(uploader, str) or len(uploader) > 100:
             raise PublishError("module.json 的 uploader 必须是不超过 100 字的字符串")
+    if "uploaderId" in meta and not norm_user_id(meta.get("uploaderId")):
+        raise PublishError("module.json 的 uploaderId 必须是有效 GitHub 数字 ID")
+    if "maintainers" in meta:
+        maintainers = meta.get("maintainers")
+        if not isinstance(maintainers, list) or any(
+            not isinstance(item, dict) or not norm_user_id(item.get("id"))
+            for item in maintainers
+        ):
+            raise PublishError("module.json 的 maintainers 必须是包含有效数字 ID 的数组")
+        if len(maintainers) > MAX_MAINTAINERS:
+            raise PublishError(f"module.json 的 maintainers 最多 {MAX_MAINTAINERS} 个")
     if "permissions" in meta:
         permissions = meta.get("permissions")
         if not isinstance(permissions, list) or any(not isinstance(item, str) or not item.strip() for item in permissions):
@@ -2203,6 +2365,9 @@ def publish(meta: dict[str, Any], dex: bytes, changelog: str) -> dict[str, Any]:
     entry["md5"] = file_md5
     entry["downloadUrl"] = f"{DOWNLOAD_BASE}/{module_id}.zip"
     if existing:
+        for key in IDENTITY_KEYS:
+            entry.pop(key, None)
+        entry.update(identity_from_entry(existing))
         entry_index = modules.index(existing)
         modules[entry_index] = entry
     else:
@@ -2226,7 +2391,6 @@ def publish(meta: dict[str, Any], dex: bytes, changelog: str) -> dict[str, Any]:
     }
 
 
-OWNER_LOGIN = "LuoXiaohei-520"
 APPROVAL_LABEL = "通过"
 REJECT_LABEL = "已驳回"
 REVIEW_MARKER = "<!-- chatnotify-review -->"
@@ -2274,20 +2438,53 @@ def load_issue_context() -> dict[str, Any]:
             raise PublishError(f"读取 GitHub Issue 失败（HTTP {response.status_code}）")
     return {
         "body": os.environ.get("ISSUE_BODY", ""),
-        "user": {"login": os.environ.get("ISSUE_AUTHOR", "")},
+        "user": {
+            "login": os.environ.get("ISSUE_AUTHOR", ""),
+            "id": os.environ.get("ISSUE_AUTHOR_ID", ""),
+        },
         "labels": [],
     }
 
 
-def github_actor_is_owner(login: Any) -> bool:
-    return str(login or "").strip() == OWNER_LOGIN
+def issue_author_identity(issue: dict[str, Any]) -> tuple[str, str]:
+    user = issue.get("user") if isinstance(issue.get("user"), dict) else {}
+    login = str(user.get("login") or os.environ.get("ISSUE_AUTHOR", "")).strip().lstrip("@")
+    author_id = norm_user_id(user.get("id")) or norm_user_id(os.environ.get("ISSUE_AUTHOR_ID"))
+    return login, author_id
+
+
+def require_owner_identity(issue: dict[str, Any], action: str) -> str:
+    login, author_id = issue_author_identity(issue)
+    actor_id = current_actor_id()
+    if not author_id or not actor_id or author_id != OWNER_ID or actor_id != OWNER_ID:
+        actor = login or str(os.environ.get("ACTOR") or "未知").strip()
+        raise PublishError(
+            f"仅管理员账号 @{OWNER_LOGIN} 可以{action}（当前提交账号：@{actor}）"
+        )
+    return login or OWNER_LOGIN
+
+
+def enforce_upload_actor(issue: dict[str, Any]) -> tuple[str, str]:
+    login, author_id = issue_author_identity(issue)
+    actor_id = current_actor_id()
+    if not author_id or not actor_id:
+        raise PublishError("缺少 GitHub 身份编号，无法确认上传者或操作者身份，已驳回")
+    if actor_id != author_id and actor_id != OWNER_ID:
+        raise PublishError(f"提交操作账号不是本 Issue 的作者，只有管理员 @{OWNER_LOGIN} 可以代为编辑发布")
+    if login:
+        os.environ["ISSUE_AUTHOR"] = login
+    os.environ["ISSUE_AUTHOR_ID"] = author_id
+    return login or str(os.environ.get("ISSUE_AUTHOR") or "").strip(), author_id
+
+
+def github_actor_is_owner(value: Any) -> bool:
+    return is_admin_user_id(value)
 
 
 def github_owner_decision(issue: dict[str, Any]) -> str | None:
     event = os.environ.get("GITHUB_EVENT_NAME", "").strip()
     action = os.environ.get("GITHUB_EVENT_ACTION", "").strip()
-    actor = os.environ.get("ACTOR", "").strip()
-    if not github_actor_is_owner(actor):
+    if not github_actor_is_owner(current_actor_id()):
         return None
     labels = issue.get("labels") or []
     label_names = {
@@ -2305,8 +2502,8 @@ def github_owner_decision(issue: dict[str, Any]) -> str | None:
         data = response.json()
         if not isinstance(data, dict):
             return None
-        login = (data.get("user") or {}).get("login")
-        if not github_actor_is_owner(login):
+        user = data.get("user") if isinstance(data.get("user"), dict) else {}
+        if not github_actor_is_owner(user.get("id")):
             return None
         body = str(data.get("body") or "")
         if re.search(r"(?:^|\s)/(?:驳回|reject)(?=\s|$)", body):
@@ -2502,6 +2699,7 @@ def main() -> int:
     package_path = os.environ.get("MODULE_PACKAGE_PATH", "")
     try:
         issue_context = load_issue_context()
+        author, _author_id = enforce_upload_actor(issue_context)
         decision = github_owner_decision(issue_context)
         if decision == "reject":
             module_id = extract_module_id_from_issue(issue_context)
@@ -2513,9 +2711,6 @@ def main() -> int:
             print(json.dumps({"rejected": True, "cleanup": cleanup}, ensure_ascii=False))
             return 0
         issue_body = str(issue_context.get("body") or os.environ.get("ISSUE_BODY", ""))
-        author = str((issue_context.get("user") or {}).get("login") or os.environ.get("ISSUE_AUTHOR", ""))
-        if author:
-            os.environ["ISSUE_AUTHOR"] = author
         changelog = issue_section(issue_body, "更新日志") if issue_body else os.environ.get("MODULE_CHANGELOG", "")
         if package_path:
             meta, dex = parse_upload(Path(package_path).read_bytes())

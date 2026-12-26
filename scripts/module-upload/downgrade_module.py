@@ -16,7 +16,6 @@ import atomic_index as atomic
 import publish_module as pub
 import unlist_module as github
 
-OWNER_LOGIN = "LuoXiaohei-520"
 TITLE_RE = re.compile(r"^\[模块降级\]\s*(stable|beta):([A-Za-z0-9_-]{1,48})\s*$")
 REPOS = {
     "stable": "LuoXiaohei520/chatnotify-modules",
@@ -145,7 +144,13 @@ def find_downgrade_target(
         if entry is None or entry.get("versionCode") != code:
             continue
         restored = dict(entry)
-        for key in ("uploader", "upstreamUrl", "authorLinks"):
+        for key in ("uploader", "uploaderId", "maintainers"):
+            value = current.get(key)
+            if value not in (None, "", []):
+                restored[key] = value
+            else:
+                restored.pop(key, None)
+        for key in ("upstreamUrl", "authorLinks"):
             if key not in restored and current.get(key) not in (None, "", []):
                 restored[key] = current[key]
         restored["size"] = len(raw)
@@ -204,12 +209,7 @@ def main() -> int:
         if not match:
             raise pub.PublishError("降级标题格式不正确，应为「[模块降级] 通道:模块编号」")
         channel, module_id = match.group(1), match.group(2)
-        author = str((issue.get("user") or {}).get("login") or "").strip()
-        actor = os.environ.get("ACTOR", "").strip()
-        if author != OWNER_LOGIN or (actor and actor != OWNER_LOGIN):
-            raise pub.PublishError(
-                f"仅管理员账号 @{OWNER_LOGIN} 可以降级模块（当前提交账号：@{author or actor or '未知'}）"
-            )
+        author = pub.require_owner_identity(issue, "降级模块")
         if not pub.GITEE_TOKEN:
             raise pub.PublishError("服务端未配置 GITEE_TOKEN，无法降级模块")
         target_code = parse_target_code(body)
@@ -222,6 +222,7 @@ def main() -> int:
         if current is None:
             raise pub.PublishError(f"{CHANNEL_NAMES[channel]}仓库中没有模块 {module_id}")
         code, entry, raw_zip, meta, dex, commit = find_downgrade_target(module_id, current, target_code)
+        pub.apply_identity_to_meta(meta, current)
         apply_downgrade(module_id, code, entry, raw_zip, meta, dex)
 
         old_version = f"{current.get('version') or '?'}（{current.get('versionCode')}）"

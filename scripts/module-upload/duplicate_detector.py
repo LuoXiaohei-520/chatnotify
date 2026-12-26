@@ -43,72 +43,21 @@ GENERATED_PREFIXES = (
     "Lorg/apache/",
 )
 MAX_MODULE_BYTES = 20 * 1024 * 1024
-ADMIN_LOGIN = "LuoXiaohei-520"
-RESERVED_ACCOUNTS = {
-    "about", "explore", "features", "login", "marketplace", "orgs", "organizations",
-    "pricing", "repos", "settings", "signup", "sponsors", "topics", "users",
-}
+ADMIN_LOGIN = base.OWNER_LOGIN
 
 
-def _norm_login(value: Any) -> str:
-    return str(value or "").strip().lstrip("@").strip().lower()
+def _is_duplicate_exempt(actor_id: str, item: dict[str, Any]) -> bool:
+    uid = base.norm_user_id(actor_id)
+    return bool(uid) and uid in base.maintainer_ids(item)
 
 
-def _url_accounts(value: Any) -> set[str]:
-    if not isinstance(value, str):
-        return set()
-    try:
-        parsed = urlparse(value.strip())
-    except ValueError:
-        return set()
-    host = parsed.netloc.lower().split(":")[0]
-    if host not in ("github.com", "www.github.com", "gitee.com", "www.gitee.com"):
-        return set()
-    parts = [part for part in parsed.path.split("/") if part]
-    if not parts:
-        return set()
-    account = _norm_login(parts[0])
-    if not account or account in RESERVED_ACCOUNTS:
-        return set()
-    return {account}
+def is_admin_id(value: Any) -> bool:
+    return base.is_admin_user_id(value)
 
 
-def _entry_identities(item: dict[str, Any]) -> tuple[set[str], set[str]]:
-    """返回 (原上传者账号集合, 原始开源链接/主页开发者账号集合)。"""
-    owners: set[str] = set()
-    uploader = _norm_login(item.get("uploader"))
-    if uploader:
-        owners.add(uploader)
-    developers: set[str] = set()
-    developers |= _url_accounts(item.get("upstreamUrl"))
-    for raw in item.get("authorLinks") or []:
-        if isinstance(raw, dict):
-            developers |= _url_accounts(raw.get("url"))
-            platform = str(raw.get("platform") or "").strip().lower()
-            handle = _norm_login(raw.get("handle"))
-            if handle and platform in ("github", "gitee"):
-                developers.add(handle)
-        elif isinstance(raw, str):
-            developers |= _url_accounts(raw)
-    return owners, developers
-
-
-def _is_duplicate_exempt(uploader: str, item: dict[str, Any]) -> bool:
-    login = _norm_login(uploader)
-    if not login:
-        return False
-    owners, developers = _entry_identities(item)
-    return login in owners or login in developers
-
-
-def is_admin_login(value: Any) -> bool:
-    login = _norm_login(value)
-    return bool(login) and login == _norm_login(ADMIN_LOGIN)
-
-
-def _is_update_authorized(uploader: str, item: dict[str, Any]) -> bool:
-    login = _norm_login(uploader)
-    return bool(login) and (login == _norm_login(ADMIN_LOGIN) or _is_duplicate_exempt(login, item))
+def _is_update_authorized(actor_id: str, item: dict[str, Any]) -> bool:
+    uid = base.norm_user_id(actor_id)
+    return bool(uid) and (is_admin_id(uid) or _is_duplicate_exempt(uid, item))
 
 
 def _read_uleb128(data: bytes, offset: int) -> tuple[int, int]:
@@ -367,7 +316,9 @@ def check_duplicate(meta: dict[str, Any], dex: bytes) -> None:
     """先校验同编号更新的权限和是否降级，再与正式版、测试版其他模块比对重复。"""
     candidate_id = str(meta.get("id") or "").strip()
     candidate_name = str(meta.get("name") or candidate_id)
-    uploader = str(meta.get("uploader") or os.environ.get("ISSUE_AUTHOR", "")).strip()
+    actor_id = base.current_actor_id()
+    if not actor_id:
+        raise base.ModuleRejected("", "beta", "缺少 GitHub 身份编号，无法确认更新权限，已驳回")
     candidate_code = meta.get("versionCode")
     same_id_entries: list[tuple[str, str, dict[str, Any]]] = []
     targets: list[tuple[str, str, dict[str, Any]]] = []
@@ -391,7 +342,7 @@ def check_duplicate(meta: dict[str, Any], dex: bytes) -> None:
             isinstance(old_code, int)
             and isinstance(candidate_code, int)
             and candidate_code < old_code
-            and not is_admin_login(uploader)
+            and not is_admin_id(actor_id)
         ):
             raise base.ModuleRejected(
                 "",
@@ -399,13 +350,16 @@ def check_duplicate(meta: dict[str, Any], dex: bytes) -> None:
                 f"不允许降级：模块 `{existing_id}` 在{channel}当前版本为 versionCode={old_code}，"
                 f"本次上传的是旧版本 versionCode={candidate_code}，请联系管理员 @{ADMIN_LOGIN} 处理",
             )
-        if not _is_update_authorized(uploader, item):
+        if not _is_update_authorized(actor_id, item):
             raise base.ModuleRejected(
                 "",
                 "beta",
-                f"无权更新已有模块：`{existing_id}` 仅原上传者、原始开源项目开发者或管理员可以更新，"
+                f"无权更新已有模块：`{existing_id}` 仅原上传者、管理员显式绑定的维护者或站点管理员可以更新，"
                 f"请使用原上传账号，或联系管理员 @{ADMIN_LOGIN} 处理",
             )
+    if same_id_entries:
+        beta_identity = next((item for channel, _id, item in same_id_entries if channel == "测试版"), None)
+        base.apply_identity_to_meta(meta, beta_identity or same_id_entries[0][2])
 
     if not targets:
         return
@@ -432,7 +386,7 @@ def check_duplicate(meta: dict[str, Any], dex: bytes) -> None:
                 continue
             ownership = dict(existing_meta)
             ownership.update({key: value for key, value in item.items() if value not in (None, "", [])})
-            if _is_duplicate_exempt(uploader, ownership):
+            if _is_duplicate_exempt(actor_id, ownership):
                 continue
             reasons = "、".join(result["reasons"])
             matches.append(

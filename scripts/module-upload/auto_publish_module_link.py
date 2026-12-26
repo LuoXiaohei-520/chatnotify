@@ -16,7 +16,7 @@ _ORIGINAL_FORMAT_REJECTED = base.format_rejected
 
 
 def _is_admin_downgrade(pub, meta):
-    if not duplicate_detector.is_admin_login(meta.get("uploader")):
+    if not duplicate_detector.is_admin_id(base.current_actor_id()):
         return False
     new_code = meta.get("versionCode")
     if not isinstance(new_code, int):
@@ -28,7 +28,7 @@ def _is_admin_downgrade(pub, meta):
 
 
 def publish_with_duplicate_check(pub, publish_func, meta, dex, changelog):
-    duplicate_detector.check_duplicate(meta, dex)
+    # 重复检测已在生成规范包前完成，这里只处理管理员降级写入。
     if _is_admin_downgrade(pub, meta):
         return atomic_index.publish_admin_downgrade(pub, meta, dex, changelog)
     return _ORIGINAL_PUBLISH_WITH_ATOMIC_INDEX(pub, publish_func, meta, dex, changelog)
@@ -60,7 +60,7 @@ def format_rejected_with_policy(reason="", cleanup=None, *, automatic=False):
             "",
             f"- 驳回原因：{text}",
             "",
-            f"只有原上传者、原始开源项目开发者或管理员可以更新已有模块；如需变更，请联系管理员 @{base.OWNER_LOGIN}。",
+            f"只有原上传者、管理员显式绑定的维护者或站点管理员可以更新已有模块；如需变更，请联系管理员 @{base.OWNER_LOGIN}。",
         ])
     return _ORIGINAL_FORMAT_REJECTED(reason, cleanup, automatic=automatic)
 

@@ -66,4 +66,6 @@ LSPosed 模块：在 OriginOS 的系统界面上，把第三方社交应用的�
 
 上传或替换扩展模块时会自动检测恶意代码、宿主内部接口与 Root 桥接函数、格机/破坏性代码或脚本以及敏感权限；命中风险会自动驳回并清理该模块的模块包、源码和图片等残留文件，不会影响其他模块。
 
+模块更新权限按不可变 GitHub 数字 ID 判定：仅原上传者、管理员在修改表单显式绑定的维护者或站点管理员可以更新已有模块；开发者关注链接与原始开源链接仅用于展示/绑定自动更新，不再作为授权或查重豁免依据。
+
 扩展模块上传支持 Java、Kotlin 及 Java/Kotlin 混编源码 zip（需包含 `AndroidManifest.xml`，现代 Gradle 工程的 `namespace`、`versionCode`、`versionName` 可直接写在 `build.gradle.kts`）；构建器会自动定位 Hook 入口并打包 Kotlin 运行时，与 Hook 无关的 Compose/UI 页面源码不会进入模块 DEX。Xposed 清单里的系统框架作用域 `android` 会自动归一为仓库规范的 `system`（系统框架）。加载时会再把仓库作用域 `system` 还原为原 Xposed 模块判断的 `android` 包名；宿主在系统框架进程刷新配置时同样按 `system` 匹配插件，并在更新系统框架模块后自动失效旧钩子、加载新版本。

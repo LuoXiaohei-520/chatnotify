@@ -195,31 +195,31 @@ def section(body: str, name: str) -> str:
 
 
 def extract_attachment_urls(body: str) -> list[str]:
+    import publish_module as pub
+
     package_text = section(body, "模块包")
     urls = []
     for url in URL_RE.findall(package_text):
         url = url.rstrip(".,;")
-        if any(host in url for host in (
-            "github.com/user-attachments/",
-            "user-images.githubusercontent.com/",
-            "private-user-images.githubusercontent.com/",
-            "github.com/",
-            "gitee.com/LuoXiaohei520/chatnotify-modules-beta/raw/",
-        )):
+        if pub.is_allowed_attachment_url(url):
             urls.append(url)
     return list(dict.fromkeys(urls))
 
 
-def download_attachment(url: str, token: str) -> bytes:
-    headers = {"User-Agent": "ChatNotify-Review-Index"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    response = requests.get(url, headers=headers, timeout=90, allow_redirects=True)
-    if response.status_code != 200:
-        raise RuntimeError(f"模块包下载失败（HTTP {response.status_code}）")
-    if len(response.content) > 60 * 1024 * 1024:
-        raise RuntimeError("模块包超过 60MB，跳过检测")
-    return response.content
+def download_attachment(url: str, token: str = "") -> bytes:
+    import publish_module as pub
+
+    del token
+    try:
+        return pub.download_safe_url(
+            url,
+            pub.is_allowed_attachment_url,
+            label="模块包",
+            timeout=90,
+            max_bytes=60 * 1024 * 1024,
+        )
+    except Exception as exc:  # noqa: BLE001 - 审核列表必须继续同步
+        raise RuntimeError(str(exc)) from exc
 
 
 def collect_scan_text(data: bytes) -> str:

@@ -16,10 +16,12 @@ import atomic_index as atomic
 import publish_module as pub
 import unlist_module as cleanup
 
-OWNER_LOGIN = os.environ.get("OWNER_LOGIN", "LuoXiaohei-520")
+OWNER_LOGIN = pub.OWNER_LOGIN
 ISSUE_TITLE = os.environ.get("ISSUE_TITLE", "")
 ISSUE_AUTHOR = os.environ.get("ISSUE_AUTHOR", "")
+ISSUE_AUTHOR_ID = os.environ.get("ISSUE_AUTHOR_ID", "")
 ACTOR = os.environ.get("ACTOR", "")
+ACTOR_ID = os.environ.get("ACTOR_ID", "")
 BETA_REPO = os.environ.get("BETA_REPO", "LuoXiaohei520/chatnotify-modules-beta")
 BETA_BRANCH = os.environ.get("BETA_BRANCH", "master")
 BETA_RAW_BASE = os.environ.get(
@@ -125,10 +127,13 @@ def select_repo(repo: str, branch: str, raw_base: str) -> None:
 
 
 def can_publish(beta_entry: dict[str, Any]) -> bool:
-    if ACTOR == OWNER_LOGIN:
+    actor_id = pub.norm_user_id(ACTOR_ID)
+    author_id = pub.norm_user_id(ISSUE_AUTHOR_ID)
+    if not actor_id or not author_id:
+        return False
+    if pub.is_admin_user_id(actor_id):
         return True
-    uploader = str(beta_entry.get("uploader") or "").strip()
-    return bool(uploader) and ACTOR == uploader and ISSUE_AUTHOR == uploader
+    return actor_id == author_id and actor_id in pub.maintainer_ids(beta_entry)
 
 
 def remove_beta_module(module_id: str) -> None:
@@ -155,6 +160,8 @@ def promote(module_id: str, beta_entry: dict[str, Any] | None = None) -> dict[st
         raise pub.PublishError("测试版模块包内的 id 与请求发布的模块不一致")
     if meta.get("versionCode") != beta_entry.get("versionCode"):
         raise pub.PublishError("测试版模块包版本与索引不一致，请稍后重试")
+    if any(key in beta_entry for key in pub.IDENTITY_KEYS):
+        pub.apply_identity_to_meta(meta, beta_entry)
 
     select_repo(STABLE_REPO, STABLE_BRANCH, STABLE_RAW_BASE)
 
@@ -163,12 +170,23 @@ def promote(module_id: str, beta_entry: dict[str, Any] | None = None) -> dict[st
         (item for item in stable_index["modules"] if isinstance(item, dict) and item.get("id") == module_id),
         None,
     )
+    if existing:
+        actor_id = pub.norm_user_id(ACTOR_ID)
+        author_id = pub.norm_user_id(ISSUE_AUTHOR_ID)
+        if not pub.is_admin_user_id(actor_id) and not (
+            actor_id and actor_id == author_id and actor_id in pub.maintainer_ids(existing)
+        ):
+            raise pub.PublishError(
+                "无权更新正式版已有模块：仅原上传者、管理员显式绑定的维护者或站点管理员可以发布到正式版"
+                f"（当前账号：@{ACTOR or '未知'}）"
+            )
+        pub.apply_identity_to_meta(meta, existing)
     result: dict[str, Any] | None = None
     if existing:
         old_code = existing.get("versionCode")
         if isinstance(old_code, int):
             if meta["versionCode"] < old_code:
-                if ACTOR != OWNER_LOGIN:
+                if not pub.is_admin_user_id(ACTOR_ID):
                     raise pub.PublishError(
                         f"不允许降级：正式版当前 versionCode={old_code}，测试版 versionCode={meta['versionCode']} 更低，请联系管理员 @{OWNER_LOGIN} 处理"
                     )
@@ -218,8 +236,8 @@ def main() -> int:
         beta_entry = fetch_beta_entry(module_id)
         if not can_publish(beta_entry):
             raise pub.PublishError(
-                "仅限上传该模块的 GitHub 账号或开发者本人发布到正式版"
-                f"（当前账号：{ACTOR or '未知'}）"
+                "仅限原上传者、管理员显式绑定的维护者或站点管理员发布到正式版"
+                f"（当前账号：@{ACTOR or '未知'}）"
             )
         result = promote(module_id, beta_entry)
         github_comment_and_close(True, result, None)

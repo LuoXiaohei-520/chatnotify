@@ -11,6 +11,7 @@ from typing import Any
 
 import blocklist
 import compatibility_meta as compat
+import duplicate_detector
 import atomic_index as atomic
 import open_source
 import publish_module as base
@@ -25,9 +26,10 @@ if str(_UPSTREAM_DIR) not in sys.path:
 import bind_upstream  # noqa: E402
 
 
-def _daily_upload_count(author: str) -> int | None:
+def _daily_upload_count(author: str, author_id: str = "") -> int | None:
     """统计账号今天（北京时间自然日）已成功发布的上传 Issue 数量。"""
-    if not author or not os.environ.get("GITHUB_TOKEN", "").strip() or not os.environ.get("GITHUB_REPOSITORY", "").strip():
+    author_id = base.norm_user_id(author_id)
+    if (not author and not author_id) or not os.environ.get("GITHUB_TOKEN", "").strip() or not os.environ.get("GITHUB_REPOSITORY", "").strip():
         return None
     today = datetime.now(SHANGHAI_TZ).date()
     count = 0
@@ -56,7 +58,10 @@ def _daily_upload_count(author: str) -> int | None:
             if not isinstance(item, dict):
                 continue
             user = item.get("user") if isinstance(item.get("user"), dict) else {}
-            if str(user.get("login") or "").lower() != author.lower():
+            same_author = base.norm_user_id(user.get("id")) == author_id if author_id else (
+                str(user.get("login") or "").lower() == author.lower()
+            )
+            if not same_author:
                 continue
             if not str(item.get("title") or "").startswith("[模块上传]"):
                 continue
@@ -80,7 +85,7 @@ def _daily_upload_count(author: str) -> int | None:
 
 def _enforce_daily_limit() -> None:
     author = os.environ.get("ISSUE_AUTHOR", "").strip().lstrip("@")
-    uploaded_today = _daily_upload_count(author)
+    uploaded_today = _daily_upload_count(author, os.environ.get("ISSUE_AUTHOR_ID", ""))
     if uploaded_today is not None and uploaded_today >= DAILY_UPLOAD_LIMIT:
         raise base.PublishError(
             f"每个账号每天最多上传 {DAILY_UPLOAD_LIMIT} 个模块，今天已成功上传 {uploaded_today} 个，请明天再试。"
@@ -139,6 +144,8 @@ def main() -> int:
     original_publish = base.publish
 
     def publish_with_scan(meta: dict[str, Any], dex: bytes, changelog: str) -> dict[str, Any]:
+        # 先做同编号权限校验与身份保留，再按最终元数据生成待检测/发布的规范包。
+        duplicate_detector.check_duplicate(meta, dex)
         canonical = base.build_canonical_package(meta, dex)
         scan_parts = [scan.collect_scan_text(canonical)]
         raw_package = _STATE.get("raw_package")
@@ -176,11 +183,15 @@ def main() -> int:
 
     def load_issue_context_with_blocklist() -> dict[str, Any]:
         issue_context = original_load_issue_context()
-        author = str((issue_context.get("user") or {}).get("login") or os.environ.get("ISSUE_AUTHOR", "")).strip()
+        user = issue_context.get("user") if isinstance(issue_context.get("user"), dict) else {}
+        author = str(user.get("login") or os.environ.get("ISSUE_AUTHOR", "")).strip()
         if author:
             os.environ["ISSUE_AUTHOR"] = author
+        author_id = base.norm_user_id(user.get("id")) or base.norm_user_id(os.environ.get("ISSUE_AUTHOR_ID"))
+        if author_id:
+            os.environ["ISSUE_AUTHOR_ID"] = author_id
         try:
-            blocked = blocklist.is_blocked(author) if author else None
+            blocked = blocklist.is_blocked(author, author_id) if (author or author_id) else None
         except blocklist.BlocklistError as exc:
             raise base.PublishError(str(exc)) from exc
         if blocked:
@@ -216,6 +227,7 @@ def main() -> int:
                 os.environ.get("ISSUE_NUMBER", "").strip(),
                 module_id,
                 reason,
+                os.environ.get("ISSUE_AUTHOR_ID", ""),
             )
             if outcome.get("blocked"):
                 base.ensure_label(blocklist.BLOCK_LABEL, "000000", "恶意上传累计两次，永久禁止上传扩展模块")

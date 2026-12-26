@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 import zipfile
 from pathlib import Path
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 import requests
 
@@ -65,19 +65,60 @@ def _headers(token: str) -> dict[str, str]:
     return headers
 
 
-def _download(url: str, token: str, label: str) -> bytes:
+GITHUB_REDIRECT_HOSTS = {
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "raw.githubusercontent.com",
+    "github-releases.githubusercontent.com",
+    "codeload.github.com",
+}
+
+
+def _is_github_download_url(value: str, redirect: bool) -> bool:
     try:
-        response = requests.get(url, headers=_headers(token), timeout=150, allow_redirects=True)
-    except requests.RequestException as exc:
-        raise base.PublishError(f"{label}下载失败：{exc}") from exc
-    if response.status_code != 200:
-        raise base.PublishError(f"{label}下载失败（HTTP {response.status_code}）")
-    data = response.content
-    if not data:
-        raise base.PublishError(f"{label}为空")
-    if len(data) > MAX_BYTES:
-        raise base.PublishError(f"{label}超过 80MB 上限")
-    return data
+        parsed = urlparse(str(value or "").strip())
+        host = (parsed.hostname or "").lower()
+    except ValueError:
+        return False
+    if parsed.scheme != "https" or parsed.username or parsed.password or parsed.fragment:
+        return False
+    path = unquote(parsed.path)
+    if "\\" in path or ".." in path.split("/"):
+        return False
+    if host in ("github.com", "www.github.com"):
+        return bool(re.match(r"^/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(?:releases/download|archive)(?:/|$)", path))
+    if host == "codeload.github.com":
+        return bool(re.match(r"^/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(?:zip|tar)/(?:refs/(?:heads|tags)/|)", path))
+    return redirect and host in GITHUB_REDIRECT_HOSTS
+
+
+def _is_gitee_download_url(value: str, redirect: bool) -> bool:
+    try:
+        parsed = urlparse(str(value or "").strip())
+        host = (parsed.hostname or "").lower()
+    except ValueError:
+        return False
+    if parsed.scheme != "https" or parsed.username or parsed.password or parsed.fragment:
+        return False
+    path = unquote(parsed.path)
+    if "\\" in path or ".." in path.split("/"):
+        return False
+    if host not in ("gitee.com", "www.gitee.com"):
+        return False
+    if redirect:
+        return True
+    return bool(re.match(r"^/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download(?:/|$)", path))
+
+
+def _download(url: str, validator, label: str) -> bytes:
+    return base.download_safe_url(
+        url,
+        validator,
+        label=label,
+        timeout=150,
+        max_bytes=MAX_BYTES,
+    )
 
 
 def _validate_candidate(data: bytes, label: str) -> bytes:
@@ -94,6 +135,8 @@ def _github_repo(parts: list[str]) -> tuple[str, str] | None:
     owner = parts[0]
     repo = parts[1][:-4] if parts[1].endswith(".git") else parts[1]
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", owner) or not re.fullmatch(r"[A-Za-z0-9_.-]+", repo):
+        return None
+    if owner in (".", "..") or repo in (".", ".."):
         return None
     return owner, repo
 
@@ -122,7 +165,7 @@ def _fetch_github(link: str, token: str) -> bytes:
 
     # 直接指向 Release 附件或源码归档的链接
     if ("/releases/download/" in parsed.path or "/archive/" in parsed.path) and parts[-1].lower().endswith((".apk", ".zip")):
-        data = _download(link, token, f"开源链接附件 {parts[-1]}")
+        data = _download(link, _is_github_download_url, f"开源链接附件 {parts[-1]}")
         return _validate_candidate(data, f"开源链接附件 {parts[-1]}")
 
     tag = ""
@@ -148,20 +191,18 @@ def _fetch_github(link: str, token: str) -> bytes:
             assets = []
         for asset in assets:
             try:
-                data = _download(asset["url"], token, f"Release 附件 {asset['name']}")
+                data = _download(asset["url"], _is_github_download_url, f"Release 附件 {asset['name']}")
                 return _validate_candidate(data, f"Release 附件 {asset['name']}")
             except base.PublishError as exc:
                 errors.append(str(exc))
     elif response is not None and response.status_code not in (404, 403):
         errors.append(f"Release 查询失败（HTTP {response.status_code}）")
 
-    # 2. 拉取仓库源码自动构建（API zipball -> codeload main/master 兜底）
+    # 2. 拉取仓库源码自动构建（公开 codeload / archive 地址，不携带 GitHub token）
     source_urls = []
-    if token:
-        source_urls.append(
-            f"{GITHUB_API}/repos/{repo_slug}/zipball" + (f"/{quote(tag, safe='')}" if tag else "")
-        )
-    if not tag:
+    if tag:
+        source_urls.append(f"https://github.com/{repo_slug}/archive/refs/tags/{quote(tag, safe='')}.zip")
+    else:
         source_urls.extend([
             f"https://codeload.github.com/{repo_slug}/zip/refs/heads/main",
             f"https://codeload.github.com/{repo_slug}/zip/refs/heads/master",
@@ -169,7 +210,7 @@ def _fetch_github(link: str, token: str) -> bytes:
     for index, url in enumerate(source_urls):
         label = "仓库源码" if index == 0 else f"仓库源码（{url.rsplit('/', 1)[-1]}）"
         try:
-            data = _download(url, token, label)
+            data = _download(url, _is_github_download_url, label)
             return _validate_candidate(data, label)
         except base.PublishError as exc:
             errors.append(str(exc))
@@ -189,9 +230,12 @@ def _fetch_github(link: str, token: str) -> bytes:
 def _zip_repo(root: Path) -> bytes:
     out = io.BytesIO()
     total = 0
+    root_real = root.resolve()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
         for path in sorted(root.rglob("*")):
-            if not path.is_file():
+            if path.is_symlink() or not path.is_file():
+                continue
+            if not path.resolve().is_relative_to(root_real):
                 continue
             rel = path.relative_to(root).as_posix()
             if rel.startswith(".git/"):
@@ -203,19 +247,20 @@ def _zip_repo(root: Path) -> bytes:
     return out.getvalue()
 
 
-def _fetch_gitee(link: str, token: str) -> bytes:
+def _fetch_gitee(link: str) -> bytes:
     parsed = urlparse(link)
     parts = [part for part in parsed.path.split("/") if part]
     if len(parts) < 2 or not re.fullmatch(r"[A-Za-z0-9_.-]+", parts[0]) or not re.fullmatch(r"[A-Za-z0-9_.-]+", parts[1][:-4] if parts[1].endswith(".git") else parts[1]):
         raise base.PublishError("「原始开源链接」不是有效的 Gitee 仓库链接")
     owner, repo = parts[0], parts[1][:-4] if parts[1].endswith(".git") else parts[1]
     if "/releases/download/" in parsed.path and parts[-1].lower().endswith((".apk", ".zip")):
-        data = _download(link, token, f"开源链接附件 {parts[-1]}")
+        data = _download(link, _is_gitee_download_url, f"开源链接附件 {parts[-1]}")
         return _validate_candidate(data, f"开源链接附件 {parts[-1]}")
     with tempfile.TemporaryDirectory(prefix="module-link-src-") as temp:
         result = subprocess.run(
             ["git", "clone", "--depth", "1", f"https://gitee.com/{owner}/{repo}.git", temp],
             capture_output=True, text=True, timeout=180,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
         )
         if result.returncode != 0:
             detail = re.sub(r"\s+", " ", (result.stderr or result.stdout or "").strip())[:400]
@@ -225,9 +270,16 @@ def _fetch_gitee(link: str, token: str) -> bytes:
 
 
 def fetch_from_open_source_link(link: str, token: str = "") -> bytes:
-    host = urlparse(link).netloc.lower().split(":")[0]
+    try:
+        parsed = urlparse(str(link or "").strip())
+        host = (parsed.hostname or "").lower()
+    except ValueError as exc:
+        raise base.PublishError("「原始开源链接」不是有效的链接") from exc
+    path = unquote(parsed.path)
+    if parsed.scheme != "https" or parsed.username or parsed.password or parsed.fragment or "\\" in path or ".." in path.split("/"):
+        raise base.PublishError("「原始开源链接」必须是有效的 https GitHub / Gitee 仓库链接")
     if host in ("github.com", "www.github.com"):
         return _fetch_github(link, token)
     if host in ("gitee.com", "www.gitee.com"):
-        return _fetch_gitee(link, token)
+        return _fetch_gitee(link)
     raise base.PublishError("「原始开源链接」只支持 GitHub 或 Gitee 仓库链接")

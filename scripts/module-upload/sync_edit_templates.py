@@ -49,6 +49,26 @@ def format_open_source(items: Any) -> str:
     return "\n".join(lines)
 
 
+def format_maintainers(items: Any) -> str:
+    if not isinstance(items, list):
+        return ""
+    lines: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        if isinstance(item, dict):
+            uid = str(item.get("id") or "").strip()
+            login = str(item.get("login") or "").strip()
+            if uid and uid.isdigit() and uid not in seen:
+                seen.add(uid)
+                lines.append(f"{login} | {uid}" if login else uid)
+        else:
+            uid = str(item or "").strip()
+            if uid.isdigit() and uid not in seen:
+                seen.add(uid)
+                lines.append(uid)
+    return "\n".join(lines)
+
+
 def field(
     type_: str,
     field_id: str,
@@ -107,6 +127,13 @@ def build_template(channel: str, item: dict[str, Any]) -> bytes:
     lines += field("textarea", "module_intro", "模块介绍", description="会同步更新到模块列表和详情页简介", value=summary)
     lines += field("input", "developer", "开发者", value=str(item.get("author") or ""))
     lines += field("textarea", "author_link", "开发者关注链接", description="每行一个链接；清空可移除", value="\n".join(links))
+    lines += field(
+        "textarea",
+        "maintainers",
+        "维护者 GitHub 账号",
+        description="仅管理员可绑定；每行一个 GitHub 用户名或「用户名 | 数字ID」；留空会清空。原上传者始终保留更新权限，这里列出的维护者和管理员也可以更新该模块。",
+        value=format_maintainers(item.get("maintainers")),
+    )
     lines += field("textarea", "systems", "支持的系统版本", description="每行一条；清空可移除", value="\n".join(systems))
     lines += field("textarea", "devices", "支持的机型", description="每行一条；清空可移除", value="\n".join(devices))
     lines += field(

@@ -102,17 +102,46 @@ def _mutate(mutator: Callable[[dict[str, Any]], dict[str, Any]], message: str) -
     raise BlocklistError(f"更新上传黑名单失败（{last_status}）")
 
 
-def is_blocked(login: str) -> dict[str, Any] | None:
-    key = login.strip().lstrip("@").lower()
-    if not key or not _enabled():
+def _user_id(value: Any) -> str:
+    text = str(value or "").strip()
+    return text if text.isdigit() and 0 < len(text) <= 20 else ""
+
+
+def _keys(login: str, user_id: str = "") -> list[str]:
+    keys: list[str] = []
+    uid = _user_id(user_id)
+    if uid:
+        keys.append(f"id:{uid}")
+    text = login.strip().lstrip("@").lower()
+    if text:
+        keys.append(text)
+    return keys
+
+
+def is_blocked(login: str, user_id: str = "") -> dict[str, Any] | None:
+    if not _enabled():
+        return None
+    keys = _keys(login, user_id)
+    if not keys:
         return None
     data, _sha = _read_live()
-    entry = data["blocked"].get(key)
-    return entry if isinstance(entry, dict) else None
+    for key in keys:
+        entry = data["blocked"].get(key)
+        if isinstance(entry, dict):
+            return entry
+    return None
 
 
-def _record(data: dict[str, Any], login: str, issue_number: str, module_id: str, reason: str) -> dict[str, Any]:
-    key = login.strip().lstrip("@").lower()
+def _record(
+    data: dict[str, Any],
+    login: str,
+    issue_number: str,
+    module_id: str,
+    reason: str,
+    user_id: str = "",
+) -> dict[str, Any]:
+    keys = _keys(login, user_id)
+    key = keys[0] if keys else ""
     if not key:
         return {"recorded": False, "count": 0, "blocked": False, "newlyBlocked": False, "issues": []}
     entries = data["violations"].get(key)
@@ -136,12 +165,16 @@ def _record(data: dict[str, Any], login: str, issue_number: str, module_id: str,
     currently_blocked = key in data["blocked"]
     newly_blocked = False
     if count >= MAX_MALICIOUS_UPLOADS and not currently_blocked:
-        data["blocked"][key] = {
+        blocked_entry = {
             "login": login.strip().lstrip("@"),
             "blockedAt": datetime.now(SHANGHAI_TZ).isoformat(timespec="seconds"),
             "reason": f"累计 {count} 次上传含恶意代码的模块",
             "issues": distinct,
         }
+        uid = _user_id(user_id)
+        if uid:
+            blocked_entry["userId"] = uid
+        data["blocked"][key] = blocked_entry
         newly_blocked = True
     return {
         "recorded": recorded,
@@ -152,15 +185,15 @@ def _record(data: dict[str, Any], login: str, issue_number: str, module_id: str,
     }
 
 
-def record_malicious(author: str, issue_number: str, module_id: str, reason: str) -> dict[str, Any]:
+def record_malicious(author: str, issue_number: str, module_id: str, reason: str, user_id: str = "") -> dict[str, Any]:
     login = author.strip().lstrip("@")
-    if not login:
+    if not login and not _user_id(user_id):
         return {"recorded": False, "count": 0, "blocked": False, "newlyBlocked": False, "issues": []}
     if not _enabled():
         return {"recorded": False, "count": 0, "blocked": False, "newlyBlocked": False, "issues": [], "disabled": True}
     try:
         return _mutate(
-            lambda data: _record(data, login, issue_number, module_id, reason),
+            lambda data: _record(data, login, issue_number, module_id, reason, user_id),
             f"记录恶意上传：{login}（Issue #{issue_number or module_id}）",
         )
     except BlocklistError as exc:

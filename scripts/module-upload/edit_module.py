@@ -12,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import requests
 
@@ -22,9 +22,9 @@ import publish_module as pub
 import sync_review_index as scan
 import unlist_module as github
 
-OWNER_LOGIN = "LuoXiaohei-520"
 TITLE_RE = re.compile(r"^\[模块修改\]\s*(stable|beta):([A-Za-z0-9_-]{1,48})\s*$")
 KEY_RE = re.compile(r"^(stable|beta):([A-Za-z0-9_-]{1,48})$")
+LOGIN_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
 REPOS = {
     "stable": "LuoXiaohei520/chatnotify-modules",
     "beta": "LuoXiaohei520/chatnotify-modules-beta",
@@ -81,6 +81,72 @@ def format_open_source(items: Any) -> str:
             line += f" | {note}"
         lines.append(line)
     return "\n".join(lines)
+
+
+def format_maintainers(items: Any) -> str:
+    lines: list[str] = []
+    for item in pub.normalize_maintainers(items):
+        uid = str(item.get("id") or "").strip()
+        login = str(item.get("login") or "").strip()
+        if uid:
+            lines.append(f"{login} | {uid}" if login else uid)
+    return "\n".join(lines)
+
+
+def github_user_request(login: str) -> requests.Response:
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "ChatNotify-Module-Edit",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return requests.get(f"https://api.github.com/users/{quote(login, safe='')}", headers=headers, timeout=30)
+
+
+def resolve_maintainers(text: str) -> list[dict[str, str]]:
+    entries: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        login = ""
+        if "|" in line:
+            login_part, id_part = [part.strip() for part in line.split("|", 1)]
+            uid = id_part.lstrip("@").strip()
+            login = login_part.lstrip("@").strip()
+            if not uid.isdigit() or not 0 < len(uid) <= 20:
+                raise pub.PublishError("维护者「用户名 | 数字ID」格式错误：数字ID 必须是纯数字")
+            if login and not LOGIN_RE.fullmatch(login):
+                raise pub.PublishError("维护者用户名格式无效")
+        else:
+            token = line.lstrip("@").strip()
+            if token.isdigit():
+                uid = token
+                if not 0 < len(uid) <= 20:
+                    raise pub.PublishError("维护者数字ID 长度超出范围")
+            else:
+                if not LOGIN_RE.fullmatch(token):
+                    raise pub.PublishError("维护者 GitHub 用户名格式无效")
+                response = github_user_request(token)
+                if response.status_code != 200:
+                    raise pub.PublishError(
+                        f"无法解析 GitHub 账号 @{token}（HTTP {response.status_code}），请填写「用户名 | 数字ID」"
+                    )
+                data = response.json()
+                uid = str(data.get("id") or "").strip()
+                login = str(data.get("login") or "").strip()
+                if not uid.isdigit():
+                    raise pub.PublishError(f"GitHub 账号 @{token} 缺少数字ID")
+        if uid in seen:
+            continue
+        seen.add(uid)
+        entries.append({"id": uid, "login": login} if login else {"id": uid})
+        if len(entries) > pub.MAX_MAINTAINERS:
+            raise pub.PublishError(f"维护者最多 {pub.MAX_MAINTAINERS} 个")
+    return entries
 
 
 def sync_editable_from_index(meta: dict[str, Any], current: dict[str, Any]) -> None:
@@ -150,6 +216,20 @@ def apply_edit_fields(meta: dict[str, Any], body: str, old: dict[str, Any]) -> l
             new_links = pub.parse_author_links(links_text, str(meta.get("author") or old.get("author") or ""), old_links)
         meta["authorLinks"] = new_links
         changed.append("开发者关注链接")
+
+    if re.search(r"(?m)^###\s*维护者 GitHub 账号\s*$", body):
+        old_maintainer_text = format_maintainers(old.get("maintainers"))
+        maintainers_text = section_text(body, "维护者 GitHub 账号")
+        if maintainers_text != old_maintainer_text:
+            if not maintainers_text.strip() or is_clear(maintainers_text):
+                meta.pop("maintainers", None)
+            else:
+                maintainers = resolve_maintainers(maintainers_text)
+                if maintainers:
+                    meta["maintainers"] = maintainers
+                else:
+                    meta.pop("maintainers", None)
+            changed.append("维护者 GitHub 账号")
 
     for heading, key in (
         ("支持的系统版本", "systems"),
@@ -230,12 +310,7 @@ def main() -> int:
         if not selected:
             raise pub.PublishError("修改标题格式不正确，应为「[模块修改] 通道:模块编号」")
         channel, module_id = selected.group(1), selected.group(2)
-        author = str((issue.get("user") or {}).get("login") or "").strip()
-        actor = os.environ.get("ACTOR", "").strip()
-        if author != OWNER_LOGIN or (actor and actor != OWNER_LOGIN):
-            raise pub.PublishError(
-                f"仅管理员账号 @{OWNER_LOGIN} 可以修改模块信息（当前提交账号：@{author or actor or '未知'}）"
-            )
+        author = pub.require_owner_identity(issue, "修改模块信息")
         if not pub.GITEE_TOKEN:
             raise pub.PublishError("服务端未配置 GITEE_TOKEN，无法修改模块")
         select_repo(channel)
@@ -283,13 +358,10 @@ def main() -> int:
                     f"替换模块包时 versionCode 必须高于当前版本（当前 {existing_code}，上传 {new_code}）"
                 )
             meta, dex = new_meta, new_dex
-            if "uploader" in current and "uploader" not in meta:
-                meta["uploader"] = current["uploader"]
             replaced = True
-            if os.environ.get("ISSUE_AUTHOR"):
-                meta["uploader"] = os.environ["ISSUE_AUTHOR"]
         else:
             sync_editable_from_index(meta, current)
+        pub.apply_identity_to_meta(meta, current)
         changed = apply_edit_fields(meta, body, old_meta)
         if not changed and not replaced:
             raise pub.PublishError("没有填写需要修改的模块信息，也没有上传新的模块包")

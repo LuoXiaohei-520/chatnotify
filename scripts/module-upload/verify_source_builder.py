@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import json
 import zipfile
+from pathlib import Path
 
 import publish_module as pm
 import sync_review_index as review_scan
@@ -265,6 +266,29 @@ def check_upload_security_scan() -> None:
         assert not review_scan.local_security_scan(safe_text)["destructive"], safe_text
 
 
+def check_upload_identity_security() -> None:
+    assert pm.OWNER_ID == "364814996"
+    assert pm.is_admin_user_id(pm.OWNER_ID) and not pm.is_admin_user_id(pm.OWNER_LOGIN)
+    assert pm.is_allowed_attachment_url("https://github.com/user-attachments/assets/demo")
+    assert not pm.is_allowed_attachment_url("https://attacker.example/?github.com/user-attachments/demo")
+    assert not pm.is_allowed_attachment_url("https://github.com:443@evil.example/user-attachments/demo")
+    assert not pm.is_allowed_attachment_url("https://github.com/user-attachments/../o/r/raw/x")
+    assert not pm.is_allowed_attachment_url("https://raw.githubusercontent.com/o/r/x.zip")
+    assert pm.is_allowed_attachment_url("https://raw.githubusercontent.com/o/r/x.zip", redirect=True)
+    meta = {"id": "demo", "name": "Demo", "version": "1.0", "versionCode": 1, "entry": "com.example.Demo", "scope": []}
+    pm.apply_identity_to_meta(meta, {"uploader": "Victim", "uploaderId": "111", "maintainers": [{"id": "333"}]})
+    assert meta["uploader"] == "Victim" and meta["uploaderId"] == "111"
+    assert meta["maintainers"] == [{"id": "333"}], meta
+    pm.validate_meta(meta)
+    root = Path(__file__).resolve().parents[2]
+    for name in ("module-upload.yml", "module-edit.yml", "module-downgrade.yml", "module-promote.yml", "module-unlist.yml"):
+        text = (root / ".github/workflows" / name).read_text(encoding="utf-8")
+        assert "ISSUE_AUTHOR_ID:" in text and "ACTOR_ID:" in text, f"{name} 缺少身份编号环境变量"
+    assert "364814996" in (root / ".github/workflows/admin-verify.yml").read_text(encoding="utf-8")
+    assert "维护者 GitHub 账号" in (root / "scripts/module-upload/sync_edit_templates.py").read_text(encoding="utf-8")
+    assert "维护者 GitHub 账号" in (root / ".github/ISSUE_TEMPLATE/module-edit.yml").read_text(encoding="utf-8")
+
+
 if __name__ == "__main__":
     check_xposed_kotlin()
     check_native_kotlin()
@@ -272,4 +296,5 @@ if __name__ == "__main__":
     check_scope_and_changelog_normalization()
     check_adapter_framework_package()
     check_upload_security_scan()
-    print("源码构建器校验通过：Kotlin Xposed、Kotlin 原生插件、Java Xposed、作用域与日志规范化、框架包名适配、上传 Root 安全检测")
+    check_upload_identity_security()
+    print("源码构建器校验通过：Kotlin Xposed、Kotlin 原生插件、Java Xposed、作用域与日志规范化、框架包名适配、上传 Root 安全检测、上传身份与附件下载安全")
