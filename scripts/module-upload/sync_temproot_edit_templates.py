@@ -45,6 +45,21 @@ def format_open_source(items: Any) -> str:
     return "\n".join(lines)
 
 
+def format_maintainers(items: Any) -> str:
+    if not isinstance(items, list):
+        return ""
+    lines: list[str] = []
+    for item in items:
+        if isinstance(item, dict):
+            uid = str(item.get("id") or "").strip()
+            login = str(item.get("login") or "").strip()
+            if uid:
+                lines.append(f"{login} | {uid}" if login else uid)
+        elif str(item).strip():
+            lines.append(str(item).strip())
+    return "\n".join(lines)
+
+
 def field(
     type_: str,
     field_id: str,
@@ -93,6 +108,13 @@ def build_template(item: dict[str, Any]) -> bytes:
     lines += field("textarea", "scheme_summary", "方案简介", description="显示在方案详情页顶部", value=str(item.get("summary") or ""))
     lines += field("textarea", "scheme_description", "方案说明", description="显示在方案详情页的方案说明", value=str(item.get("description") or ""))
     lines += field("input", "developer", "开发者", value=str(item.get("developer") or ""))
+    lines += field(
+        "textarea",
+        "maintainers",
+        "维护者 GitHub 账号",
+        description="仅管理员可绑定；每行一个 GitHub 用户名或「用户名 | 数字ID」；留空会清空。原上传者始终保留更新权限，这里列出的维护者和管理员也可以更新该方案。",
+        value=format_maintainers(item.get("maintainers")),
+    )
     lines += field("textarea", "author_link", "开发者关注链接", description="每行一个 http/https 链接；清空可移除", value="\n".join(links))
     lines += field("input", "device", "适用设备", value=str(item.get("device") or ""))
     kernels = [str(k).strip() for k in (item.get("kernels") or []) if str(k).strip()]

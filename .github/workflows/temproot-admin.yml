@@ -57,7 +57,9 @@ jobs:
           ISSUE_TITLE: ${{ github.event.issue.title }}
           ISSUE_BODY: ${{ github.event.issue.body }}
           ISSUE_AUTHOR: ${{ github.event.issue.user.login }}
+          ISSUE_AUTHOR_ID: ${{ github.event.issue.user.id }}
           ACTOR: ${{ github.event.sender.login }}
+          ACTOR_ID: ${{ github.event.sender.id }}
           GITEE_TEMPROOT_REPO: LuoXiaohei520/chatnotify-temproot-repo
         run: python scripts/module-upload/temproot_admin.py
 

@@ -12,7 +12,7 @@ body:
         - 只包含单个 aarch64 ELF 时自动提取为 ADB 通道方案（legacy）；
         - 纯源码工程没有可执行载荷时无法自动发布，请把编译产物一起放进压缩包或直接上传 APK / 方案包。
         除了方案包，下面的信息全部可以不填：机器人会尽量从上传的源码 zip、APK 和方案包中自动提取方案名称、开发者、关注链接、适用设备、支持的内核、版本号和版本代码（UAR profile 的 `release`、`label` 与 APK 的 AndroidManifest、源码 README / module.prop / Gradle 配置、压缩包内文件都会被读取）；只提取不到必要字段时才会提示补充。
-        上传内容还会与方案仓库已有方案比对，载荷完全相同或结构高度相似会直接驳回并说明重复对象；原上传者、原始开源链接的开发者例外放行，可更新自己的方案；仅管理员 @LuoXiaohei-520 可以降级，其他账号不能把方案从最新版本降级到旧版本，降级或无权更新需联系管理员 @LuoXiaohei-520。
+        上传内容还会与方案仓库已有方案比对，载荷完全相同或结构高度相似会直接驳回并说明重复对象；仅原上传者或管理员显式绑定的维护者可以更新已有方案，开发者/关注链接仅用于展示、不再作为更新授权依据；仅管理员 @LuoXiaohei-520 可以降级，其他账号不能把方案从最新版本降级到旧版本，降级或无权更新需联系管理员 @LuoXiaohei-520。
   - type: textarea
     id: package
     attributes:
@@ -69,7 +69,7 @@ body:
       placeholder: |
         留空可自动识别；也可以填写，例如：
         6.12.58-android16-6-gdf8d34cadbf7-abogki584560711-4k
-        6.12.81-android16-6-g84df9a467c3b-abogki592481371-4k
+        6.81.0-android16-6-g84df9a467c3b-abogki592481371-4k
     validations:
       required: false
   - type: input
