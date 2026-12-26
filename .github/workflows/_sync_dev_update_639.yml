@@ -1,0 +1,59 @@
+name: Sync developer update auth
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/_sync_dev_update_639.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Sync files from Gitee temp branch
+        env:
+          GITEE_BASE: https://gitee.com/LuoXiaohei520/chatnotify-temproot-repo/raw/ghsync-639
+        run: |
+          set -euo pipefail
+          files=(
+            ".github/ISSUE_TEMPLATE/module-update.yml"
+            ".github/ISSUE_TEMPLATE/module-upload.yml"
+            ".github/ISSUE_TEMPLATE/temproot-update.yml"
+            ".github/ISSUE_TEMPLATE/temproot-upload.yml"
+            ".github/workflows/temproot-upload.yml"
+            ".github/copilot-instructions.md"
+            "AGENTS.md"
+            "README.md"
+            "scripts/module-upload/auto_publish_module_link.py"
+            "scripts/module-upload/downgrade_module.py"
+            "scripts/module-upload/duplicate_detector.py"
+            "scripts/module-upload/edit_module.py"
+            "scripts/module-upload/promote_module.py"
+            "scripts/module-upload/publish_module.py"
+            "scripts/module-upload/sync_edit_templates.py"
+            "scripts/module-upload/sync_temproot_edit_templates.py"
+            "scripts/module-upload/temproot_admin.py"
+            "scripts/module-upload/verify_source_builder.py"
+            "scripts/module-upstream/FIX_LESSONS.md"
+          )
+          for f in "${files[@]}"; do
+            mkdir -p "$(dirname "$f")"
+            curl -fsSL --retry 3 "${GITEE_BASE}/${f}" -o "$f"
+          done
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- "${files[@]}"
+          if git diff --cached --quiet; then
+            echo "no changes"
+          else
+            git commit -m "feat: 原始开源模块与漏洞方案开发者按不可变ID获得更新权限"
+            git push origin HEAD:main
+          fi
