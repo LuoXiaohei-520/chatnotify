@@ -11,12 +11,13 @@ body:
         - 源码 zip / APK 里包含 `uar61821`、`uar_profile_umh.json`、`umh_ksu_helper`、`exp61258` 时自动提取并打包成 UAR 引擎方案（无需 ADB）；
         - 只包含单个 aarch64 ELF 时自动提取为 ADB 通道方案（legacy）；
         - 纯源码工程没有可执行载荷时无法自动发布，请把编译产物一起放进压缩包或直接上传 APK / 方案包。
+        除了方案包，下面的信息全部可以不填：机器人会尽量从上传的源码 zip、APK 和方案包中自动提取方案名称、开发者、关注链接、适用设备、支持的内核、版本号和版本代码（UAR profile 的 `release`、`label` 与 APK 的 AndroidManifest、源码 README / module.prop / Gradle 配置、压缩包内文件都会被读取）；只提取不到必要字段时才会提示补充。
         上传内容还会与方案仓库已有方案比对，载荷完全相同或结构高度相似会直接驳回并说明重复对象；原上传者、原始开源链接的开发者例外放行，可更新自己的方案；仅管理员 @LuoXiaohei-520 可以降级，其他账号不能把方案从最新版本降级到旧版本，降级或无权更新需联系管理员 @LuoXiaohei-520。
   - type: textarea
     id: package
     attributes:
       label: 方案源码 / APK / 方案包
-      description: 上传源码 zip、APK、含 APK 的 zip、单个 aarch64 ELF 或 UAR 方案 zip（仅接受临时 Root 方案，不是临时 Root 会驳回），上传完成后保留 github.com 链接；方案适配多个内核时，请按「支持的内核」顺序逐个上传每个内核对应的方案包，并保留全部链接。
+      description: 上传源码 zip、APK、含 APK 的 zip、单个 aarch64 ELF 或 UAR 方案 zip（仅接受临时 Root 方案，不是临时 Root 会驳回），上传完成后保留 github.com 链接；方案适配多个内核时，请按「支持的内核」顺序逐个上传每个内核对应的方案包，并保留全部链接。不填支持的内核时会从方案包/UAR profile/源码配置自动识别，多个包按上传顺序自动对应。
       placeholder: 点这里添加源码 zip、APK 或方案包，上传完成后出现链接再继续下面。
     validations:
       required: true
@@ -32,15 +33,15 @@ body:
     id: scheme_name
     attributes:
       label: 方案名称
-      description: 显示在方案列表和详情页。
+      description: 选填；不填会尝试从 APK 应用名、README 标题、module.prop、Gradle 项目名、UAR profile 的 CVE 或文件名自动生成。
       placeholder: 例如：PD2546 · 6.12.58 临时 Root
     validations:
-      required: true
+      required: false
   - type: input
     id: developer
     attributes:
       label: 开发者
-      description: 显示在方案列表和详情页，会附带前往关注按钮。
+      description: 选填；不填会尝试从 README、module.prop、package.json 或项目配置中的作者信息自动提取。
       placeholder: 例如：酷安：@凉噎
     validations:
       required: false
@@ -48,7 +49,7 @@ body:
     id: author_link
     attributes:
       label: 开发者关注链接
-      description: 选填；主页链接，多个用空格隔开，必须是 http/https 链接。
+      description: 选填；主页链接，多个用空格隔开，必须是 http/https 链接。不填会尝试从源码 README / 配置中的 GitHub、Gitee、酷安主页链接自动提取。
       placeholder: 例如：https://www.coolapk.com/u/20024119
     validations:
       required: false
@@ -56,7 +57,7 @@ body:
     id: device
     attributes:
       label: 适用设备
-      description: 选填；显示在方案信息中。
+      description: 选填；显示在方案信息中。不填会尝试从 UAR profile 的 label、README 的设备行或 PD 机型代码自动提取。
       placeholder: 例如：iQOO 15 Ultra（PD2546）
     validations:
       required: false
@@ -64,40 +65,40 @@ body:
     id: kernel
     attributes:
       label: 支持的内核
-      description: 必填；每行一个内核版本，方案适配几个内核就如实填写几个，必须与设备内核版本完全一致才允许下载；多个内核时方案包链接按这里的顺序一一对应。
+      description: 选填；每行一个内核版本，方案适配几个内核就如实填写几个，必须与设备内核版本完全一致才允许下载；不填会优先从 UAR profile 的 release、源码/APK 的 README、构建配置中自动提取完整内核版本，无法识别时会驳回并提示补充；多个内核时方案包链接按这里的顺序一一对应。
       placeholder: |
-        例如：
+        留空可自动识别；也可以填写，例如：
         6.12.58-android16-6-gdf8d34cadbf7-abogki584560711-4k
         6.12.81-android16-6-g84df9a467c3b-abogki592481371-4k
     validations:
-      required: true
+      required: false
   - type: input
     id: version
     attributes:
       label: 版本号
-      description: 必填；显示用版本名。
+      description: 选填；不填会尝试从 APK 的 versionName、module.prop、Gradle / package.json / pyproject.toml 配置、UAR profile label 或文件名中的 v1.2 自动提取，仍无法识别时使用 1.0。
       placeholder: 例如：1.23
     validations:
-      required: true
+      required: false
   - type: input
     id: version_code
     attributes:
       label: 版本代码
-      description: 必填；正整数，用于判断更新。
+      description: 选填；正整数，用于判断更新。不填会尝试从 APK 的 versionCode、module.prop 或 Gradle 配置自动提取；新方案默认 1，更新已有方案在提取值不大于原版本时使用原版本代码 + 1。
       placeholder: 例如：24
     validations:
-      required: true
+      required: false
   - type: dropdown
     id: engine
     attributes:
       label: 执行方式
-      description: 默认选“自动识别”即可；也可手动指定（单个 ELF 选“需 ADB（legacy）”，UAR 方案 zip 选“无需 ADB（uar-v19）”）。
+      description: 默认选“自动识别”即可，留空也会自动识别；也可手动指定（单个 ELF 选“需 ADB（legacy）”，UAR 方案 zip 选“无需 ADB（uar-v19）”）。
       options:
         - 自动识别（推荐）
         - 需 ADB（legacy）
         - 无需 ADB（uar-v19）
     validations:
-      required: true
+      required: false
   - type: input
     id: managers
     attributes:
@@ -118,7 +119,7 @@ body:
     id: scheme_summary
     attributes:
       label: 方案简介
-      description: 选填；显示在方案详情页顶部。
+      description: 选填；显示在方案详情页顶部。不填会优先取 README 第一段，或按识别出的设备和内核生成简介。
       placeholder: 例如：适用于 iQOO 15 Ultra（PD2546）6.12.58 内核。
     validations:
       required: false
@@ -126,7 +127,7 @@ body:
     id: scheme_description
     attributes:
       label: 方案说明
-      description: 选填；详细说明方案支持的 Root 管理器和执行流程。
+      description: 选填；详细说明方案支持的 Root 管理器和执行流程。不填会优先取 README 内容，或按识别结果生成基础说明。
       placeholder: 例如：支持 KernelSU 官方及 SukiSU / KernelSU Next / SukiSU Nova 等管理器。
     validations:
       required: false
@@ -134,7 +135,7 @@ body:
     id: open_source_declaration
     attributes:
       label: 开源项目声明
-      description: 选填；每行一条，格式：名称 | 链接 | 备注（备注可选），链接必须是 http/https。
+      description: 选填；每行一条，格式：名称 | 链接 | 备注（备注可选），链接必须是 http/https。不填会尝试从 README / 源码配置中提取 GitHub、Gitee 开源项目链接。
       placeholder: |
         例如：
         CVE-2026-99491 | https://github.com/Yunnian/CVE-2026-99491 | 原始漏洞利用项目
