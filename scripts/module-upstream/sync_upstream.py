@@ -186,6 +186,33 @@ def uploader_mention(binding: dict[str, Any], current: dict[str, Any] | None) ->
     return f"@{login} " if login else ""
 
 
+def issue_comment_exists(issue_number: int, body: str) -> bool:
+    """同一失败正文只评论一次，避免每 6 小时定时任务重复刷 Issue 评论。"""
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "ChatNotify-Upstream-Sync",
+        "Authorization": f"Bearer {GITHUB_TOKEN}",
+    }
+    for page in range(1, 6):
+        response = requests.get(
+            f"https://api.github.com/repos/{GITHUB_REPOSITORY}/issues/{issue_number}/comments",
+            params={"per_page": 100, "page": page},
+            headers=headers,
+            timeout=45,
+        )
+        if response.status_code != 200:
+            return False
+        items = response.json()
+        if not isinstance(items, list) or not items:
+            return False
+        if any(isinstance(item, dict) and str(item.get("body") or "").strip() == body.strip()
+               for item in items):
+            return True
+        if len(items) < 100:
+            return False
+    return False
+
+
 def notify_issue(binding: dict[str, Any], title: str, label: str, color: str, description: str, body: str) -> None:
     if not GITHUB_TOKEN:
         print(f"[{binding['id']}] {title}", file=sys.stderr)
@@ -207,6 +234,9 @@ def notify_issue(binding: dict[str, Any], title: str, label: str, color: str, de
         items = response.json().get("items") or []
         existing = next((item for item in items if isinstance(item, dict) and item.get("title") == title), None)
     if existing:
+        if issue_comment_exists(int(existing["number"]), body):
+            print(f"[{binding['id']}] 相同失败通知已存在，跳过重复评论")
+            return
         github_request(
             "POST",
             f"https://api.github.com/repos/{GITHUB_REPOSITORY}/issues/{existing['number']}/comments",
@@ -291,6 +321,7 @@ ADAPTER_RULES = """
 6. **跨进程 Context 必须回退原 Context**：SystemUI 的 `getApplicationContext()` 可能为 null，禁止把空结果保存为桥接 Context 或在未挂接时抑制原生悬浮通知；`origin-notify-island.py` 保留 `attached using raw context`，verify 检查该标记存在且 `listener.getApplicationContext` 不存在。
 7. **通知正文不能空覆盖、设置必须实时同步、卡片高度必须跟随正文**：通知上岛必须跳过空 `EXTRA_BIG_TEXT` / 空 `EXTRA_MESSAGES` 项并回退 `EXTRA_TEXT`，否则展开卡片正文空白；`Prefs` 必须监听 `io.github.luoxiaohei_520.chatnotify.MODULE_EVENT` 的 `settings` JSON 并按 `id` 更新快照、通知 listener，`enabled` 同时受 `host_enabled` 约束，`SourceBridge`/`IslandHost` attach 后调用 `Prefs.attach(context)`，否则原生岛常驻等设置不生效。展开卡片必须恢复旧稳定包的 `cardHeight(body)` 与 `onMeasure` 自适应逻辑，不能只按偏矮的 `musicCardHeight()` 固定高度把正文挤出不可见；消息数组按 `time` 取最新一条，空正文或 `"-"` 回退 `EXTRA_TEXT`。`origin-notify-island.py` 必须保留 `patch_body_extraction`、`patch_attach_context`、`patch_host_attach`、`patch_card_layout`；verify 必须检查 `Card height adaptive enabled`、`Notification newest message selected`、`Notification body fallback used`、`Landroid/text/StaticLayout$Builder;`、`io.github.luoxiaohei_520.chatnotify.MODULE_EVENT`、`host_enabled` 与 `notify_resident`，并同步发布 `notify-island-helpers.zip`。
 8. **修复默认验收并写入机器人**：每次提交修复后，如果用户没有反驳、也没有反馈仍有问题，就默认该修复已确认有效；必须立即把根因、修复与回归门禁写入 `FIX_LESSONS.md`、`AGENTS.md`、`.github/copilot-instructions.md`、本规则与对应校验脚本，无需等待用户再次明确确认。若用户后续反驳仍有问题，则继续修复并更新对应记录。
+9. **快照适配不能只继承旧索引元数据，失败通知不能重复刷屏**：FucSuperX 等快照适配器同步新上游时，必须同步更新 `adapters-src/<id>.zip` 的 `snapshot.json` 与 `module.json`；需要把快照的 `settings`/`pages`/`description` 等描述字段合并进发布元数据（简介保持固定并校验，`hotToggle` 继续由 `preserve_hot_toggle` 带入），否则新上游的页面/设置（如 FucSuperX 4.4.1 的多任务页与 iOS 状态栏选项）不会出现在模块详情页。verify 必须检查新版本新增设置项/页面/选项和关键 Hook 类；`notify_issue` 对相同失败正文去重，避免定时任务每 6 小时重复评论同一 Issue。
 """
 
 
