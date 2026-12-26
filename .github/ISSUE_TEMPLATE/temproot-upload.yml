@@ -69,7 +69,7 @@ body:
       placeholder: |
         留空可自动识别；也可以填写，例如：
         6.12.58-android16-6-gdf8d34cadbf7-abogki584560711-4k
-        6.81.0-android16-6-g84df9a467c3b-abogki592481371-4k
+        6.12.81-android16-6-g84df9a467c3b-abogki592481371-4k
     validations:
       required: false
   - type: input
