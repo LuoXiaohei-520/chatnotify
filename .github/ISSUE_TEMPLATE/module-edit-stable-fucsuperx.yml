@@ -84,6 +84,7 @@ body:
     attributes:
       label: "开源项目声明"
       description: "模块内用到的其他开源项目，每行一条「名称 | 链接 | 备注」；清空可移除"
+      value: "FucSuperX | https://github.com/LuZe0y/FucSuperX | GPL-3.0 · 原始模块，作者 LuZe0y"
     validations:
       required: false
   - type: textarea
@@ -91,7 +92,7 @@ body:
     attributes:
       label: "更新日志"
       description: "每行一条，提交后自动编号；清空可移除"
-      value: "1. 修复扩展模块开关热切换元数据丢失，关闭、开启或删除模块不再重启系统界面。"
+      value: "1. 适配 OriginOS 7 新版状态栏的精简模式。沿用系统原生双卡堆叠，支持隐藏网络制式、调整字体和大小，避免自定义状态栏重复显示信号。\n2. 优化经典双卡堆叠和 iOS 样式的网络制式判断。信号按物理卡槽排列，制式优先跟随默认数据卡，减少临时副卡路由和切卡期间旧回调造成的误显示。\n3. 调整 iOS 样式信号与振动、静音、VPN 等图标之间的间距，自动匹配相邻图标的视觉间距。\n4. 修复通知中心「日期单行」依赖「大号居中」的问题。竖屏下可以单独开启，兼容新版日期控件，切换设置时保留系统日期格式。\n5. 仅适用于 OriginOS 7。更新后请重启系统界面或手机。新版精简模式及通知中心已对照系统界面 17.0.10.21 和组件 17.0.10.22 进行静态检查，真机回归使用 17.0.9.51。\n6. Full Changelog**: https://github.com/LuZe0y/FucSuperX/compare/v4.4.0...v4.4.1"
     validations:
       required: false
   - type: textarea
