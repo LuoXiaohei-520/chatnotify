@@ -24,6 +24,7 @@ common.verify_package(
         b"Lio/github/luze0y/fucsuperx/RecentsConfig;",
         b"Lio/github/luze0y/fucsuperx/IosLayout;",
         b"Lio/github/luze0y/fucsuperx/SbWifiGeometry;",
+        b"Lio/github/luze0y/fucsuperx/StatusBarPreviewBridge;",
         b"Lio/github/luze0y/fucsuperx/SystemUiDex;",
         b"fucsuperx_scan_systemui.properties",
         b"BG_CALLER_DEOPT",
@@ -55,5 +56,8 @@ if _meta.get("summary") != "OriginOS 7 液态玻璃与界面定制模块":
 _style = next((item for item in _meta.get("settings") or [] if item.get("key") == "sb_capsule_style"), None)
 if not _style or "5" not in [str(opt.get("value")) for opt in _style.get("options") or []]:
     raise RuntimeError("FucSuperX 4.4.1 状态栏设置缺少 iOS 样式选项")
+_preview = str(_style.get("previewPanel") or "")
+if "io.github.luze0y.fucsuperx.StatusBarPreviewBridge" not in _preview or "圆角信号格" not in _preview:
+    raise RuntimeError("FucSuperX 状态栏预览必须由模块包 previewPanel 提供，且包含 iOS 样式说明")
 if "recents" not in [str(page.get("key")) for page in _meta.get("pages") or []]:
     raise RuntimeError("FucSuperX 4.4.1 缺少多任务设置页")

@@ -45,11 +45,14 @@ def main() -> int:
         work = Path(temp)
         snapshot, _info = _snapshot.fetch_snapshot("fucsuperx", work, tag)
         api = snapshot / "api"
-        if not api.is_dir():
+        preview_api = api / "com/liquidglass/chatnotify/plugin/ModulePreviewRenderer.java"
+        if not api.is_dir() or not preview_api.is_file() or "interface ModulePreviewRenderer" not in preview_api.read_text(encoding="utf-8"):
             common.copy_plugin_api(api)
         api_context = api / "com/liquidglass/chatnotify/plugin/PluginContext.java"
         if not api_context.is_file() or "boolean deoptimize(" not in api_context.read_text(encoding="utf-8"):
             raise RuntimeError("FucSuperX 适配接口缺少 PluginContext.deoptimize，需同步宿主接口与快照 api/")
+        if not preview_api.is_file() or "interface ModulePreviewRenderer" not in preview_api.read_text(encoding="utf-8"):
+            raise RuntimeError("FucSuperX 适配接口缺少 ModulePreviewRenderer，需同步宿主接口与快照 api/")
         bridge = snapshot / "src/io/github/luze0y/fucsuperx/xp/XposedModule.java"
         bridge_text = bridge.read_text(encoding="utf-8") if bridge.is_file() else ""
         if "ctx.deoptimize(" not in bridge_text:
@@ -60,6 +63,12 @@ def main() -> int:
         snapshot_meta = json.loads(snapshot_meta_path.read_text(encoding="utf-8"))
         if snapshot_meta.get("hotToggle") is not True:
             raise RuntimeError("FucSuperX 适配快照未声明 hotToggle=true，开关/删除会触发宿主重启系统界面")
+        style_option = next(
+            (item for item in snapshot_meta.get("settings") or [] if item.get("key") == "sb_capsule_style"),
+            None,
+        )
+        if not style_option or "io.github.luze0y.fucsuperx.StatusBarPreviewBridge" not in str(style_option.get("previewPanel") or ""):
+            raise RuntimeError("FucSuperX 状态栏预览必须由模块包 previewPanel/StatusBarPreviewBridge 提供，不能回落到宿主内置预览")
         base_meta = apply_snapshot_meta(common.base_meta(), snapshot_meta)
         meta = common.write_meta(base_meta, version, f"1. 同步上游 FucSuperX {version}。")
         meta = common.preserve_hot_toggle(meta, snapshot_meta)
