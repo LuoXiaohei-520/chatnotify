@@ -104,3 +104,11 @@
 - 兼容层 `XposedPluginAdapter` 捕获模块异常后必须写日志并抛回宿主，禁止吞掉异常让宿主误判加载成功；系统框架模块在候选 loader 无法加载目标类时必须抛错等待宿主用正确 `selfLoader` 重试，不得以错误 loader 继续安装 Hook。
 - `XposedHelpers.findClass` 必须逐级尝试传入 loader 及父级、`Thread.currentThread().getContextClassLoader()` 及父级，最后再 `Class.forName(className)`，作为附加兜底。
 - 回归门禁：`verify_source_builder.py` 必须断言兼容层含线程上下文 loader 回退与适配器异常重抛（`throw new RuntimeException(error);`）；系统框架模块发布前用目标固件 dex 跑离线类/方法校验，真机日志不得再出现「未找到类」；宿主后续在 `onPackageReady` 优先使用 `onSystemServerStarting` 保存的 `selfLoader`。
+
+## 15. 快照适配同步新上游必须同步页面/设置元数据，失败通知不能重复刷屏
+
+- 快照适配器（FucSuperX、OriginModifier 等）遇到新上游版本时，必须更新 `adapters-src/<id>.zip` 的 `snapshot.json`（`tag`/`sourceTag` 必须与上游一致）、适配源码与 `module.json`；不能只改源码版本而让新功能的设置页/选项缺失。
+- 适配器发布元数据不能只继承旧索引的 `settings`/`pages`：FucSuperX 的 `fucsuperx.py` 必须调用 `apply_snapshot_meta` 合并快照中的 `name/summary/description/author/scope/scopeNames/systems/minHost/authorLinks/openSource/settings/pages`；保留 `hotToggle`/`hotOff` 与 `preserve_hot_toggle`；简介固定为 `OriginOS 7 液态玻璃与界面定制模块`，快照简介或入口被改动时必须报错。
+- verify 必须检查新上游新增的关键类、设置项、页面与选项（例如 FucSuperX 4.4.1 的 `LauncherRecents`、`RecentsConfig`、`IosLayout`、`SbWifiGeometry`、`recents_*`、`sb_capsule_ios_*`、`sb_capsule_wifi_style`、`sb_capsule_gap`、`recents` 页面和 `sb_capsule_style=5`），并继续检查热切换标记。
+- `notify_issue` 向已存在 Issue 追加评论前必须比对已有评论正文，相同失败正文只保留一条；重试仍可继续执行，但不得每 6 小时重复刷屏。
+- 回归门禁：每次更新快照后本地用 `fucsuperx.py` 构建并运行 `fucsuperx_verify.py`；发布后回读测试版 `modules.json` 与模块 zip，确认版本、size/md5、settings/pages、`hotToggle` 与简介一致。
