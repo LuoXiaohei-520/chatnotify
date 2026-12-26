@@ -1,0 +1,36 @@
+name: _apply_update_feature
+
+on:
+  push:
+    paths:
+      - .github/workflows/_apply_update_feature.yml
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    if: github.actor == 'LuoXiaohei-520'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: 应用更新功能文件
+        run: |
+          git fetch --depth 1 https://gitee.com/LuoXiaohei520/chatnotify-temproot-repo.git tmp-github-update
+          git checkout FETCH_HEAD -- \
+            .github/ISSUE_TEMPLATE/module-update.yml \
+            .github/ISSUE_TEMPLATE/temproot-update.yml \
+            scripts/module-upload/publish_module.py \
+            scripts/module-upload/auto_publish_module.py \
+            scripts/module-upload/duplicate_detector.py \
+            scripts/module-upload/verify_source_builder.py \
+            AGENTS.md \
+            .github/copilot-instructions.md \
+            scripts/module-upstream/FIX_LESSONS.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "feat: 支持云端上传更新管理与严格版本安全校验"
+          git push
