@@ -29,7 +29,7 @@ body:
     attributes:
       label: "模块介绍"
       description: "会同步更新到模块列表和详情页简介"
-      value: "仅用于验证宿主安装前静态安全拦截的精简综合样本，包含不执行的恶意代码、格机/破坏性脚本、Root 桥接、敏感权限以及 mv/cp 改写系统关键文件和 mount/umount 挂载卸载文字标记，不会实际执行。"
+      value: "用来测试宿主的安全拦截，里面只有不会执行的检测标记，不会修改系统。"
     validations:
       required: false
   - type: input
