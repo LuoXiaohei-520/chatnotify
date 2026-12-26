@@ -28,7 +28,6 @@ jobs:
             ".github/ISSUE_TEMPLATE/module-upload.yml"
             ".github/ISSUE_TEMPLATE/temproot-update.yml"
             ".github/ISSUE_TEMPLATE/temproot-upload.yml"
-            ".github/workflows/temproot-upload.yml"
             ".github/copilot-instructions.md"
             "AGENTS.md"
             "README.md"

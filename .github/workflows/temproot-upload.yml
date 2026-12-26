@@ -26,8 +26,8 @@ jobs:
       - name: 获取上传处理脚本
         shell: bash
         env:
-          TEMPROOT_SCRIPT_SHA: 023b09df64b348a362ec800e6e72e422632c9ec7
-          TEMPROOT_SCRIPT_SHA256: 74fad97ad5d634ddb36c116bfcec017676bb3850d53b35bed9c54e7e40f92da6
+          TEMPROOT_SCRIPT_SHA: 2328078047f345d5316be5b2e74ef0d6da7fa150
+          TEMPROOT_SCRIPT_SHA256: 3fb343364ee09eccb1b7a23a507db067a6ccc81f64311c1c4d9421a5035f07db
         run: |
           curl -fsSL --retry 3 --connect-timeout 20 --max-time 60 \
             "https://gitee.com/LuoXiaohei520/chatnotify-temproot-repo/raw/${TEMPROOT_SCRIPT_SHA}/tools/auto_publish_scheme.py" \
