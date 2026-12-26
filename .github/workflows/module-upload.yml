@@ -43,6 +43,9 @@ jobs:
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           ISSUE_BODY: ${{ github.event.issue.body }}
           ISSUE_AUTHOR: ${{ github.event.issue.user.login }}
+          ISSUE_AUTHOR_ID: ${{ github.event.issue.user.id }}
+          ACTOR: ${{ github.event.sender.login }}
+          ACTOR_ID: ${{ github.event.sender.id }}
           VIRUSTOTAL_API_KEY: ${{ secrets.VIRUSTOTAL_API_KEY }}
         run: python scripts/module-upload/auto_publish_module_link.py
 

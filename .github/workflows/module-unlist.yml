@@ -30,7 +30,10 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_AUTHOR: ${{ github.event.issue.user.login }}
+          ISSUE_AUTHOR_ID: ${{ github.event.issue.user.id }}
           ACTOR: ${{ github.event.sender.login }}
+          ACTOR_ID: ${{ github.event.sender.id }}
         run: python scripts/module-upload/unlist_module.py
 
       - name: 同步修改表单模板

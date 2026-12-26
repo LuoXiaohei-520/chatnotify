@@ -19,8 +19,9 @@ jobs:
           REPO: ${{ github.repository }}
           ISSUE: ${{ github.event.issue.number }}
           AUTHOR: ${{ github.event.issue.user.login }}
+          AUTHOR_ID: ${{ github.event.issue.user.id }}
         run: |
-          if [ "$AUTHOR" = "LuoXiaohei-520" ]; then
+          if [ "$AUTHOR_ID" = "364814996" ]; then
             gh label create "管理员已验证" --repo "$REPO" --color 0E8A16 --description "管理员身份验证通过" 2>/dev/null || true
             gh issue edit "$ISSUE" --repo "$REPO" --add-label "管理员已验证"
             gh issue comment "$ISSUE" --repo "$REPO" --body "验证通过：已确认提交账号 @$AUTHOR 为管理员本人。"
