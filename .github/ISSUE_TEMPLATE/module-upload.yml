@@ -1,25 +1,27 @@
 name: 上传扩展模块
-description: 上传模块源码 zip 或 APK，或只填原始开源模块链接自动拉取源码/Release 适配，自动校验并发布到测试版（检测到恶意代码、格机脚本或敏感权限会自动驳回并清理文件；与正式版/测试版已有模块结构相同或高度相似会直接驳回）
+description: 上传源码包或 APK，检查通过后发布到测试版
 title: "[模块上传] "
 body:
   - type: markdown
     attributes:
       value: |
-        把编译好的 APK 或源码 zip 传到「模块包」即可；如果作者已经开源，「模块包」可以留空，只在下方的「原始开源链接」填写 GitHub / Gitee 仓库链接，机器人会自动拉取 Release 里的 APK / zip 或仓库源码进行构建适配。上面的“［模块上传］”请不要动它！
-        提交后会自动校验并发布到测试版，无需等待人工审核；如果检测到恶意代码、格机/破坏性代码或脚本、敏感权限，会自动驳回并清理该模块的残留文件。上传内容还会与正式版、测试版仓库中的已有模块比对，结构相同或高度相似会直接驳回并说明重复对象；仅原上传者、原始开源仓库开发者或管理员显式绑定的维护者可以更新已有模块（「原始开源链接」的 GitHub 仓库所有者会绑定为开发者更新身份），开发者关注链接仅用于展示，查重豁免仍只认原上传者与显式维护者；仅管理员 @LuoXiaohei-520 可以降级，其他账号不能把模块从最新版本降级到旧版本，降级或无权更新需联系管理员 @LuoXiaohei-520。每个 GitHub 账号每天最多成功上传 2 个模块。
+        把 APK 或源码 zip 传到「模块包」。如果是开源项目，也可以只填「原始开源链接」。
+        标题开头的「[模块上传]」不要改。
+        提交后自动检查并发布到测试版；重复或不合格会被驳回。
+        仅原上传者、原始开源仓库开发者、维护者或管理员可更新已有模块；每人每天最多上传 2 个。
   - type: textarea
     id: package
     attributes:
       label: 模块包
-      description: 选填；选择源码 zip（含 Java 或 Kotlin 源码和 AndroidManifest.xml）、编译好的 APK，或含 APK 的 zip；上传完保留 github.com 链接。如果下方填写了「原始开源链接」，这里可以留空，机器人会自动从开源链接拉取并适配。
-      placeholder: 点这里添加源码 zip 或 APK，上传完成后出现链接再继续下面；已经填写原始开源链接的话可以留空。
+      description: 选填；源码 zip、APK 或含 APK 的 zip。填了原始开源链接可留空。
+      placeholder: 点这里上传文件，完成后保留链接。
     validations:
       required: false
   - type: input
     id: module_name
     attributes:
       label: 模块名称
-      description: 选填；不填读取源码/APK 的应用名或 module.json 的 name。
+      description: 选填；不填会从文件读取。
       placeholder: 例如：对话通知
     validations:
       required: false
@@ -27,15 +29,15 @@ body:
     id: module_intro
     attributes:
       label: 模块介绍
-      description: 选填；会显示在模块列表和详情页，不填读取源码/APK 或 module.json 的 description。
-      placeholder: 例如：在OriginOS的系统界面上把第三方社交应用的通知统一改写为OriginOS对话样式（头像、通知图标、标题、正文）、遵循vivo 开发者文档标准规范：另有扩展模块，可为用户提供丰富的功能扩展服务。
+      description: 选填；显示在列表和详情页。
+      placeholder: 例如：把通知改成系统样式。
     validations:
       required: false
   - type: input
     id: developer
     attributes:
       label: 开发者
-      description: 选填；不填读取源码/APK 或 module.json 的 author，没有就留空。
+      description: 选填；不填会从文件读取。
       placeholder: 例如：小芳数码
     validations:
       required: false
@@ -43,7 +45,7 @@ body:
     id: author_link
     attributes:
       label: 开发者关注链接
-      description: 选填；主页链接多个用空格隔开，不填读取 authorLinks。
+      description: 选填；多个链接用空格隔开。
       placeholder: 例如：https://www.coolapk.com/u/29628826
     validations:
       required: false
@@ -51,7 +53,7 @@ body:
     id: systems
     attributes:
       label: 支持的系统版本
-      description: 选填；例如 OriginOS 7，多个用逗号隔开，不填读取 systems。
+      description: 选填；多个用逗号隔开。
       placeholder: 例如：OriginOS 7
     validations:
       required: false
@@ -59,7 +61,7 @@ body:
     id: devices
     attributes:
       label: 支持的机型
-      description: 选填；例如 全机型、iQOO 15 Ultra，多个用逗号隔开，不填读取 devices。
+      description: 选填；多个用逗号隔开。
       placeholder: 例如：全机型、iQOO 15 Ultra
     validations:
       required: false
@@ -67,15 +69,15 @@ body:
     id: scope_versions
     attributes:
       label: 支持的作用域版本
-      description: 选填；例如 系统界面：OriginOS 6/7（未限定小版本），多个用逗号隔开，不填读取 scopeVersions。
-      placeholder: 例如：系统界面：OriginOS 6/7（未限定小版本）
+      description: 选填；多个用逗号隔开。
+      placeholder: 例如：系统界面：OriginOS 6/7
     validations:
       required: false
   - type: input
     id: open_source
     attributes:
       label: 原始开源链接
-      description: 选填；填写 GitHub / Gitee 开源仓库链接。只填这个链接、模块包留空也能上传：机器人会自动拉取 Release 里的 APK / zip 或仓库源码进行构建适配。它同时用于绑定自动更新（正式版上游发布新版本后自动检查并尝试适配），不是模块用到的开源项目声明。
+      description: 选填；GitHub / Gitee 仓库链接。模块包可留空，会自动拉取并适配。
       placeholder: 例如：https://github.com/AritxOnly/OriginModifier
     validations:
       required: false
@@ -83,11 +85,11 @@ body:
     id: open_source_declaration
     attributes:
       label: 开源项目声明
-      description: 选填；填写模块用到的开源项目声明，会显示在模块详情页「开源项目声明」，与用于自动更新的「原始开源链接」不同。每行一条，格式：名称 | 链接 | 备注（备注可选）。留空会自动从源码/APK 的 module.json 读取 openSource，没有就不写。
+      description: 选填；显示在详情页。每行一条：名称 | 链接 | 备注（可选）。
       placeholder: |
         例如：
-        FucSuperX | https://github.com/LuZe0y/FucSuperX | GPL-3.0 · 原始模块，作者 LuZe0y
-        liquid-glass-react | https://github.com/rdev/liquid-glass-react | 高级材质来源于：
+        FucSuperX | https://github.com/LuZe0y/FucSuperX | GPL-3.0
+        liquid-glass-react | https://github.com/rdev/liquid-glass-react
     validations:
       required: false
   - type: textarea
@@ -97,7 +99,7 @@ body:
       description: 选填；一行一条。
       placeholder: |
         例如：
-        1.新增扩展模块，即下即用，为用户提供丰富的扩展模块服务；
-        2.修复已知问题，优化用户体验。
+        1. 新增功能。
+        2. 修复问题。
     validations:
       required: false
