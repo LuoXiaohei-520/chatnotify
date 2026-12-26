@@ -20,6 +20,10 @@ common.verify_package(
         b"Lio/github/luze0y/fucsuperx/IslandNoticeRenderer;",
         b"Lio/github/luze0y/fucsuperx/IslandWhitelist;",
         b"Lio/github/luze0y/fucsuperx/NcHeader;",
+        b"Lio/github/luze0y/fucsuperx/LauncherRecents;",
+        b"Lio/github/luze0y/fucsuperx/RecentsConfig;",
+        b"Lio/github/luze0y/fucsuperx/IosLayout;",
+        b"Lio/github/luze0y/fucsuperx/SbWifiGeometry;",
         b"Lio/github/luze0y/fucsuperx/SystemUiDex;",
         b"fucsuperx_scan_systemui.properties",
         b"BG_CALLER_DEOPT",
@@ -27,6 +31,17 @@ common.verify_package(
         b"io.github.luoxiaohei_520.chatnotify.MODULE_EVENT",
         b"host_enabled",
         b"conf receiver ready",
+        b"launcher recents: installed",
+    ],
+    required_settings=[
+        "recents_corner",
+        "recents_corner_radius",
+        "recents_hide_clear",
+        "sb_capsule_ios_type",
+        "sb_capsule_ios_battery_style",
+        "sb_capsule_ios_clock_size",
+        "sb_capsule_wifi_style",
+        "sb_capsule_gap",
     ],
 )
 
@@ -35,3 +50,10 @@ import publish_module as pub  # noqa: E402
 _meta, _dex = pub.load_package(Path(os.environ["OUTPUT_ZIP"]).read_bytes())
 if _meta.get("hotToggle") is not True:
     raise RuntimeError("FucSuperX 支持热切换，模块包 module.json 必须声明 hotToggle=true")
+if _meta.get("summary") != "OriginOS 7 液态玻璃与界面定制模块":
+    raise RuntimeError("FucSuperX 模块简介被改动")
+_style = next((item for item in _meta.get("settings") or [] if item.get("key") == "sb_capsule_style"), None)
+if not _style or "5" not in [str(opt.get("value")) for opt in _style.get("options") or []]:
+    raise RuntimeError("FucSuperX 4.4.1 状态栏设置缺少 iOS 样式选项")
+if "recents" not in [str(page.get("key")) for page in _meta.get("pages") or []]:
+    raise RuntimeError("FucSuperX 4.4.1 缺少多任务设置页")
