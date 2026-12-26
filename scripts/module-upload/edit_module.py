@@ -365,6 +365,12 @@ def main() -> int:
         changed = apply_edit_fields(meta, body, old_meta)
         if not changed and not replaced:
             raise pub.PublishError("没有填写需要修改的模块信息，也没有上传新的模块包")
+        if "原始开源链接" in changed:
+            developers = pub.resolve_upstream_developers(meta.get("upstreamUrl"))
+            if developers:
+                meta["developers"] = developers
+            else:
+                meta.pop("developers", None)
         pub.validate_meta(meta)
         canonical = pub.build_canonical_package(meta, dex)
         if len(canonical) > pub.MAX_MODULE_BYTES:

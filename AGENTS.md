@@ -115,14 +115,14 @@
 ## 16. 扩展模块上传/编辑/降级/转正/下架必须按不可变 GitHub 数字 ID 鉴权
 
 - 管理员只认 GitHub 不可变数字 ID `364814996`（登录名 `LuoXiaohei-520` 仅用于展示/@）；编辑、降级、下架必须同时校验 Issue 作者 ID 与触发操作的 `ACTOR_ID` 均为管理员 ID，缺少 ID 一律拒绝，不得再只比对登录名。上传 Issue 的 `ISSUE_AUTHOR_ID` 必须等于 `ACTOR_ID`，或 `ACTOR_ID` 为管理员（管理员可代为编辑发布）；`uploaderId` 始终取自 Issue 作者 ID，不信任模块包/用户输入。
-- 模块更新查重豁免与 `check_duplicate` 只认 `uploaderId` 与管理员在「维护者 GitHub 账号」里显式绑定的 `maintainers[].id`（最多 20 个，仅管理员可通过模块修改表单用数字 ID 或「用户名 | 数字ID」绑定）；「开发者关注链接」「原始开源链接」只展示或绑定自动更新，不再作为更新权限或查重豁免依据。已有模块上传、转正、降级、编辑都必须保留线上索引中的 `uploader/uploaderId/maintainers`，不得被模块包里的值覆盖。转正到正式版若正式版已有该模块，还必须校验操作者是正式版条目的维护者或管理员。
+- 模块更新授权认 `uploaderId`、管理员在「维护者 GitHub 账号」里显式绑定的 `maintainers[].id`（最多 20 个，仅管理员可通过模块修改表单用数字 ID 或「用户名 | 数字ID」绑定）以及 `developers[].id`（由线上模块已有 `upstreamUrl` 的 GitHub 仓库所有者解析得到，只信任不可变数字 ID；上传者表单/模块包不得自填 `developers`）。查重豁免仍只认 `uploaderId` 与显式 `maintainers[].id`，开发者关注链接与开源项目依赖声明不授权。已有模块上传、转正、降级、编辑都必须保留线上索引中的 `uploader/uploaderId/maintainers/developers`，不得被模块包里的值覆盖；管理员修改 `upstreamUrl` 时同步重算 `developers`。转正到正式版若正式版已有该模块，还必须校验操作者是正式版条目的上传者、原始开源开发者、维护者或管理员。
 - 上传附件只允许 `https://github.com/user-attachments/`、GitHub 仓库 `assets/releases/raw/archive`、`user-images/private-user-images/objects.githubusercontent.com` 及固定 Gitee 模块仓库 raw 前缀；下载绝不携带 `Authorization`，禁用自动重定向，逐跳校验重定向目标（仅放行 raw/release-assets/github-releases 等可信主机）；`github.com:443@evil.com` 等 userinfo 伪装、`..`/编码穿越、fragment 与反斜杠全部拒绝。原始开源链接只允许 `https://` 的 GitHub/Gitee 仓库，`link_source.py` 的下载与 `_zip_repo` 同样不带 token、不放行任意重定向域名并跳过符号链接。
 - 黑名单 `.github/upload-blocklist.json` 必须优先按 `id:<数字ID>` 记录和查询，同时兼容旧登录名键，防止改名绕过；Issue 模板中 `模块上传` 与 `模块修改` 必须保留「维护者 GitHub 账号」字段，`sync_edit_templates.py` 负责把线上模块的维护者同步进 `module-edit-*.yml`；所有模块相关 workflow 必须传递 `ISSUE_AUTHOR_ID` 与 `ACTOR_ID`，`admin-verify.yml` 按 Issue 作者数字 ID 判定。回归门禁：`verify_source_builder.py` 必须断言附件 URL 白名单、数字 ID 鉴权与 workflow 传递身份编号。
 
 
 ## 17. 云端上传更新管理与严格版本门禁
 
-- App「上传模块」「上传方案」按钮文案为「上传更新模块」「上传更新方案」；点击弹窗必须同时提供「更新」「前往上传」「取消」三个操作：「更新」进入「云端上传更新管理」页（`CloudUploadUpdatePage`），按当前账号筛选其已上传/被绑定维护者的目标列表，选择后打开对应 GitHub 云端更新表单（`module-update.yml` / `temproot-update.yml`，标题预填 `[模块更新] <编号>` / `[方案更新] <标识>`）；「前往上传」保留新模块/新方案上传入口。
-- App 端用户名筛选仅用于展示，不持有 GitHub token，也不作为权限边界；云端必须按 GitHub 不可变数字 ID 校验操作者是否为管理员、原上传者（`uploaderId`）或显式维护者（`maintainers[].id`），并跨正式版与测试版合并身份后统一鉴权，禁止因某一通道缺少 `uploaderId` 误拒原上传者或丢失维护者身份。
+- App「上传模块」「上传方案」按钮文案为「上传更新模块」「上传更新方案」；点击弹窗必须同时提供「更新」「前往上传」「取消」三个操作：「更新」进入「云端上传更新管理」页（`CloudUploadUpdatePage`），按当前账号筛选其上传、被绑定维护者或作为原始开源模块开发者可更新的目标列表，选择后打开对应 GitHub 云端更新表单（`module-update.yml` / `temproot-update.yml`，标题预填 `[模块更新] <编号>` / `[方案更新] <标识>`）；「前往上传」保留新模块/新方案上传入口。
+- App 端用户名筛选仅用于展示，不持有 GitHub token，也不作为权限边界；云端必须按 GitHub 不可变数字 ID 校验操作者是否为管理员、原上传者（`uploaderId`）、显式维护者（`maintainers[].id`）或原始开源模块开发者（`developers[].id`），并跨正式版与测试版合并身份后统一鉴权，禁止因某一通道缺少 `uploaderId` 误拒原上传者或丢失维护者/开发者身份。
 - `[模块更新]` 必须校验上传包 `id` 与标题目标一致、目标模块存在、`versionCode` 严格高于正式版和测试版当前版本（管理员同样不得降级或同版本覆盖），并执行原有 VirusTotal 与本地安全检测；`[方案更新]` 必须校验方案标识一致、目标存在、`versionCode` 严格高于当前版本且禁止自动 `old+1`，并执行原有方案校验与安全检测。任何驳回都不得删除或改动原目标模块/方案。
 - 回归门禁：`verify_source_builder.py` 必须断言更新标题解析、两个更新模板与 workflow 的 `[模块更新]`/`[方案更新]` 支持、`ISSUE_TITLE` 传递、严格版本提示及驳回保留已有模块逻辑；发布后用真实更新表单验证高版本可发布、同版本/低版本/无权限/编号不一致均被驳回且线上旧版本保持完整。

@@ -144,7 +144,7 @@ def find_downgrade_target(
         if entry is None or entry.get("versionCode") != code:
             continue
         restored = dict(entry)
-        for key in ("uploader", "uploaderId", "maintainers"):
+        for key in ("uploader", "uploaderId", "maintainers", "developers"):
             value = current.get(key)
             if value not in (None, "", []):
                 restored[key] = value

@@ -57,7 +57,7 @@ def is_admin_id(value: Any) -> bool:
 
 def _is_update_authorized(actor_id: str, item: dict[str, Any]) -> bool:
     uid = base.norm_user_id(actor_id)
-    return bool(uid) and (is_admin_id(uid) or _is_duplicate_exempt(uid, item))
+    return bool(uid) and (is_admin_id(uid) or uid in base.update_authorized_ids(item))
 
 
 def _read_uleb128(data: bytes, offset: int) -> tuple[int, int]:
@@ -353,6 +353,8 @@ def check_duplicate(meta: dict[str, Any], dex: bytes) -> None:
     uploader_id = ""
     maintainers: list[dict[str, str]] = []
     seen_ids: set[str] = set()
+    developers: list[dict[str, str]] = []
+    seen_developer_ids: set[str] = set()
     for _channel, _existing_id, item in same_id_entries:
         login = str(item.get("uploader") or "").strip()
         if login and not uploader:
@@ -365,6 +367,17 @@ def check_duplicate(meta: dict[str, Any], dex: bytes) -> None:
             if entry_id and entry_id not in seen_ids:
                 seen_ids.add(entry_id)
                 maintainers.append(entry)
+        developer_entries = base.normalize_developers(item.get("developers"))
+        if not developer_entries and str(item.get("upstreamUrl") or "").strip():
+            try:
+                developer_entries = base.resolve_upstream_developers(item.get("upstreamUrl"))
+            except base.PublishError:
+                developer_entries = []
+        for entry in developer_entries:
+            entry_id = base.norm_user_id(entry.get("id"))
+            if entry_id and entry_id not in seen_developer_ids:
+                seen_developer_ids.add(entry_id)
+                developers.append(entry)
     identity: dict[str, Any] = {}
     if uploader:
         identity["uploader"] = uploader
@@ -372,6 +385,8 @@ def check_duplicate(meta: dict[str, Any], dex: bytes) -> None:
         identity["uploaderId"] = uploader_id
     if maintainers:
         identity["maintainers"] = maintainers
+    if developers:
+        identity["developers"] = developers
     for channel, existing_id, item in same_id_entries:
         old_code = item.get("versionCode")
         old_version = str(item.get("version") or "").strip()
@@ -396,8 +411,8 @@ def check_duplicate(meta: dict[str, Any], dex: bytes) -> None:
         raise base.ModuleRejected(
             "",
             "beta",
-            f"无权更新已有模块：`{existing_id}` 仅原上传者、管理员显式绑定的维护者或站点管理员可以更新，"
-            f"请使用原上传账号，或联系管理员 @{ADMIN_LOGIN} 处理",
+            f"无权更新已有模块：`{existing_id}` 仅原上传者、原始开源模块开发者、管理员显式绑定的维护者或站点管理员可以更新，"
+            f"请使用有权限的 GitHub 账号，或联系管理员 @{ADMIN_LOGIN} 处理",
         )
     if same_id_entries:
         base.apply_identity_to_meta(meta, identity)

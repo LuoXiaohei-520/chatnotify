@@ -48,7 +48,9 @@ CHATNOTIFY_PLUGIN_DESC = "Lcom/liquidglass/chatnotify/plugin/ChatNotifyPlugin;"
 OWNER_LOGIN = "LuoXiaohei-520"
 OWNER_ID = "364814996"
 MAX_MAINTAINERS = 20
-IDENTITY_KEYS = ("uploader", "uploaderId", "maintainers")
+MAX_DEVELOPERS = 10
+IDENTITY_KEYS = ("uploader", "uploaderId", "maintainers", "developers")
+GITHUB_LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
 ATTACHMENT_HOSTS = {
     "user-images.githubusercontent.com",
     "private-user-images.githubusercontent.com",
@@ -102,6 +104,27 @@ def normalize_maintainers(value: Any) -> list[dict[str, str]]:
     return entries
 
 
+def normalize_developers(value: Any) -> list[dict[str, str]]:
+    if not isinstance(value, list):
+        return []
+    entries: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for raw in value:
+        if isinstance(raw, dict):
+            uid = norm_user_id(raw.get("id"))
+            login = str(raw.get("login") or "").strip().lstrip("@")
+        else:
+            uid = norm_user_id(raw)
+            login = ""
+        if not uid or uid in seen:
+            continue
+        seen.add(uid)
+        entries.append({"id": uid, "login": login} if login else {"id": uid})
+        if len(entries) >= MAX_DEVELOPERS:
+            break
+    return entries
+
+
 def maintainer_ids(item: dict[str, Any]) -> set[str]:
     ids: set[str] = set()
     uploader_id = norm_user_id(item.get("uploaderId"))
@@ -110,6 +133,71 @@ def maintainer_ids(item: dict[str, Any]) -> set[str]:
     for raw in normalize_maintainers(item.get("maintainers")):
         ids.add(norm_user_id(raw.get("id")))
     return ids
+
+
+def developer_ids(item: dict[str, Any]) -> set[str]:
+    return {norm_user_id(raw.get("id")) for raw in normalize_developers(item.get("developers"))} - {""}
+
+
+def update_authorized_ids(item: dict[str, Any]) -> set[str]:
+    return maintainer_ids(item) | developer_ids(item)
+
+
+def github_repo_owner(value: Any) -> str:
+    try:
+        parsed = urlparse(str(value or "").strip())
+    except ValueError:
+        return ""
+    if parsed.scheme not in ("http", "https") or parsed.netloc.lower() not in ("github.com", "www.github.com"):
+        return ""
+    parts = [part for part in parsed.path.split("/") if part]
+    if len(parts) < 2:
+        return ""
+    owner = parts[0]
+    repo = parts[1][:-4] if parts[1].endswith(".git") else parts[1]
+    return owner if GITHUB_LOGIN_RE.fullmatch(owner) and repo else ""
+
+
+def github_user_identity(login: str) -> dict[str, str]:
+    response = requests.get(
+        f"https://api.github.com/users/{quote(login, safe='')}",
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "ChatNotify-Developer-Identity",
+            "X-GitHub-Api-Version": "2022-11-28",
+            **({"Authorization": f"Bearer {os.environ.get('GITHUB_TOKEN', '').strip()}"} if os.environ.get("GITHUB_TOKEN", "").strip() else {}),
+        },
+        timeout=30,
+    )
+    if response.status_code != 200:
+        raise PublishError(f"无法解析 GitHub 开发者 @{login} 的身份（HTTP {response.status_code}），请稍后重试")
+    data = response.json()
+    uid = norm_user_id(data.get("id") if isinstance(data, dict) else "")
+    actual_login = str(data.get("login") or login).strip().lstrip("@") if isinstance(data, dict) else login
+    if not uid:
+        raise PublishError(f"GitHub 开发者 @{login} 缺少有效数字 ID，无法绑定更新权限")
+    return {"id": uid, "login": actual_login}
+
+
+def resolve_github_repo_developers(urls: list[Any]) -> list[dict[str, str]]:
+    owners: list[str] = []
+    for url in urls:
+        owner = github_repo_owner(url)
+        if owner and owner.lower() not in {item.lower() for item in owners}:
+            owners.append(owner)
+    entries: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for owner in owners[:MAX_DEVELOPERS]:
+        entry = github_user_identity(owner)
+        if entry["id"] in seen:
+            continue
+        seen.add(entry["id"])
+        entries.append(entry)
+    return entries
+
+
+def resolve_upstream_developers(upstream_url: Any) -> list[dict[str, str]]:
+    return resolve_github_repo_developers([upstream_url]) if upstream_url else []
 
 
 def identity_from_entry(entry: dict[str, Any]) -> dict[str, Any]:
@@ -123,6 +211,9 @@ def identity_from_entry(entry: dict[str, Any]) -> dict[str, Any]:
     maintainers = normalize_maintainers(entry.get("maintainers"))
     if maintainers:
         identity["maintainers"] = maintainers
+    developers = normalize_developers(entry.get("developers"))
+    if developers:
+        identity["developers"] = developers
     return identity
 
 
@@ -439,6 +530,7 @@ def apply_form_metadata(meta: dict[str, Any], issue_body: str) -> None:
     else:
         meta.pop("uploaderId", None)
     meta.pop("maintainers", None)
+    meta.pop("developers", None)
 
 
 def extract_attachment_urls(body: str) -> list[str]:
@@ -2219,6 +2311,15 @@ def validate_meta(meta: dict[str, Any]) -> None:
             raise PublishError("module.json 的 maintainers 必须是包含有效数字 ID 的数组")
         if len(maintainers) > MAX_MAINTAINERS:
             raise PublishError(f"module.json 的 maintainers 最多 {MAX_MAINTAINERS} 个")
+    if "developers" in meta:
+        developers = meta.get("developers")
+        if not isinstance(developers, list) or any(
+            not isinstance(item, dict) or not norm_user_id(item.get("id"))
+            for item in developers
+        ):
+            raise PublishError("module.json 的 developers 必须是包含有效数字 ID 的数组")
+        if len(developers) > MAX_DEVELOPERS:
+            raise PublishError(f"module.json 的 developers 最多 {MAX_DEVELOPERS} 个")
     if "permissions" in meta:
         permissions = meta.get("permissions")
         if not isinstance(permissions, list) or any(not isinstance(item, str) or not item.strip() for item in permissions):
@@ -2369,6 +2470,10 @@ def publish(meta: dict[str, Any], dex: bytes, changelog: str) -> dict[str, Any]:
     if not normalized_log:
         normalized_log = f"1. 发布 {version}"
 
+    if not existing and not normalize_developers(meta.get("developers")):
+        developers = resolve_upstream_developers(meta.get("upstreamUrl"))
+        if developers:
+            meta["developers"] = developers
     clean_meta = public_meta(meta)
     entry = {k: v for k, v in clean_meta.items() if k not in ("size", "md5", "downloadUrl", "updateLog")}
     entry["scope"] = entry.get("scope", [])

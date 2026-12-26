@@ -133,7 +133,7 @@ def can_publish(beta_entry: dict[str, Any]) -> bool:
         return False
     if pub.is_admin_user_id(actor_id):
         return True
-    return actor_id == author_id and actor_id in pub.maintainer_ids(beta_entry)
+    return actor_id == author_id and actor_id in pub.update_authorized_ids(beta_entry)
 
 
 def remove_beta_module(module_id: str) -> None:
@@ -174,10 +174,10 @@ def promote(module_id: str, beta_entry: dict[str, Any] | None = None) -> dict[st
         actor_id = pub.norm_user_id(ACTOR_ID)
         author_id = pub.norm_user_id(ISSUE_AUTHOR_ID)
         if not pub.is_admin_user_id(actor_id) and not (
-            actor_id and actor_id == author_id and actor_id in pub.maintainer_ids(existing)
+            actor_id and actor_id == author_id and actor_id in pub.update_authorized_ids(existing)
         ):
             raise pub.PublishError(
-                "无权更新正式版已有模块：仅原上传者、管理员显式绑定的维护者或站点管理员可以发布到正式版"
+                "无权更新正式版已有模块：仅原上传者、原始开源模块开发者、管理员显式绑定的维护者或站点管理员可以发布到正式版"
                 f"（当前账号：@{ACTOR or '未知'}）"
             )
         pub.apply_identity_to_meta(meta, existing)
@@ -236,7 +236,7 @@ def main() -> int:
         beta_entry = fetch_beta_entry(module_id)
         if not can_publish(beta_entry):
             raise pub.PublishError(
-                "仅限原上传者、管理员显式绑定的维护者或站点管理员发布到正式版"
+                "仅限原上传者、原始开源模块开发者、管理员显式绑定的维护者或站点管理员发布到正式版"
                 f"（当前账号：@{ACTOR or '未知'}）"
             )
         result = promote(module_id, beta_entry)

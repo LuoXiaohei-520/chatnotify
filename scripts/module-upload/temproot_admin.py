@@ -116,6 +116,32 @@ def github_user_request(login: str) -> requests.Response:
     return requests.get(f"https://api.github.com/users/{login}", headers=headers, timeout=30)
 
 
+def resolve_open_source_developers(entries: Any) -> list[dict[str, str]]:
+    owners: list[str] = []
+    for item in entries if isinstance(entries, list) else []:
+        url = str(item.get("url") or "") if isinstance(item, dict) else ""
+        parsed = urlparse(url)
+        parts = [part for part in parsed.path.split("/") if part]
+        owner = parts[0] if parsed.netloc.lower() in ("github.com", "www.github.com") and len(parts) >= 2 else ""
+        if owner and re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?", owner) and owner.lower() not in {o.lower() for o in owners}:
+            owners.append(owner)
+    developers: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for owner in owners[:10]:
+        response = github_user_request(owner)
+        if response.status_code != 200:
+            raise AdminError(f"无法解析 GitHub 开发者 @{owner}（HTTP {response.status_code}）")
+        data = response.json()
+        uid = str(data.get("id") or "").strip()
+        if not uid.isdigit():
+            raise AdminError(f"GitHub 开发者 @{owner} 缺少数字 ID")
+        if uid in seen:
+            continue
+        seen.add(uid)
+        developers.append({"id": uid, "login": str(data.get("login") or owner).strip()})
+    return developers
+
+
 def github_comment(body: str) -> None:
     if ISSUE_NUMBER:
         github_request("POST", f"issues/{ISSUE_NUMBER}/comments", {"body": body})
@@ -415,6 +441,11 @@ def apply_edit_fields(current: dict[str, Any], body: str, scheme_id: str) -> tup
         old_declarations = current.get("openSource") if isinstance(current.get("openSource"), list) else []
         if declarations != old_declarations:
             meta["openSource"] = declarations
+            developers = resolve_open_source_developers(declarations)
+            if developers:
+                meta["developers"] = developers
+            else:
+                meta.pop("developers", None)
             changed.append("开源项目声明")
 
     maintainers_text = section(body, "维护者 GitHub 账号")
@@ -557,7 +588,7 @@ def do_downgrade(scheme_id: str, token: str) -> str:
             raise AdminError(f"没有找到低于当前版本 versionCode={current_code} 的可降级历史版本")
         code, historical_entry, payload_data, commit = chosen
         restored = copy.deepcopy(historical_entry)
-        for identity_key in ("uploader", "uploaderId", "maintainers"):
+        for identity_key in ("uploader", "uploaderId", "maintainers", "developers"):
             if identity_key in current:
                 restored[identity_key] = copy.deepcopy(current[identity_key])
             else:

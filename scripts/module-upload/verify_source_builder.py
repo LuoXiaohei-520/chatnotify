@@ -276,9 +276,21 @@ def check_upload_identity_security() -> None:
     assert not pm.is_allowed_attachment_url("https://raw.githubusercontent.com/o/r/x.zip")
     assert pm.is_allowed_attachment_url("https://raw.githubusercontent.com/o/r/x.zip", redirect=True)
     meta = {"id": "demo", "name": "Demo", "version": "1.0", "versionCode": 1, "entry": "com.example.Demo", "scope": []}
-    pm.apply_identity_to_meta(meta, {"uploader": "Victim", "uploaderId": "111", "maintainers": [{"id": "333"}]})
+    pm.apply_identity_to_meta(meta, {"uploader": "Victim", "uploaderId": "111", "maintainers": [{"id": "333"}], "developers": [{"id": "444", "login": "upstream-dev"}]})
     assert meta["uploader"] == "Victim" and meta["uploaderId"] == "111"
     assert meta["maintainers"] == [{"id": "333"}], meta
+    assert meta["developers"] == [{"id": "444", "login": "upstream-dev"}], meta
+    assert pm.maintainer_ids(meta) == {"111", "333"}
+    assert pm.developer_ids(meta) == {"444"}
+    assert pm.update_authorized_ids(meta) == {"111", "333", "444"}
+    forged = {"developers": [{"id": "999", "login": "attacker"}]}
+    pm.apply_identity_to_meta(forged, {"uploaderId": "111"})
+    assert "developers" not in forged, "无线上身份的伪造 developers 必须清除"
+    assert pm.github_repo_owner("https://github.com/LuZe0y/FucSuperX") == "LuZe0y"
+    assert pm.github_repo_owner("https://github.com/LuZe0y/FucSuperX.git") == "LuZe0y"
+    assert pm.github_repo_owner("https://github.com.evil.example/LuZe0y/FucSuperX") == ""
+    assert pm.github_repo_owner("https://github.com/LuZe0y") == ""
+    assert pm.github_repo_owner("https://evil.example/github.com/LuZe0y/FucSuperX") == ""
     pm.validate_meta(meta)
     root = Path(__file__).resolve().parents[2]
     for name in ("module-upload.yml", "module-edit.yml", "module-downgrade.yml", "module-promote.yml", "module-unlist.yml"):
@@ -306,8 +318,16 @@ def check_upload_identity_security() -> None:
     assert 'title: "[方案更新] "' in temproot_template and "label: 方案源码 / APK / 方案包" in temproot_template
     duplicate_src = (root / "scripts/module-upload/duplicate_detector.py").read_text(encoding="utf-8")
     assert "update_target_from_title" in duplicate_src and "版本必须高于旧版本" in duplicate_src
+    assert "update_authorized_ids" in duplicate_src and "原始开源模块开发者" in duplicate_src
     publish_src = (root / "scripts/module-upload/publish_module.py").read_text(encoding="utf-8")
     assert "preservedExisting" in publish_src and "remove_index=False" in publish_src
+    assert "resolve_upstream_developers" in publish_src and "developers" in publish_src
+    promote_src = (root / "scripts/module-upload/promote_module.py").read_text(encoding="utf-8")
+    assert "update_authorized_ids" in promote_src and "原始开源模块开发者" in promote_src
+    edit_src = (root / "scripts/module-upload/edit_module.py").read_text(encoding="utf-8")
+    assert "resolve_upstream_developers" in edit_src
+    assert "原始开源模块开发者" in module_template and "原始开源仓库开发者" in (root / ".github/ISSUE_TEMPLATE/module-upload.yml").read_text(encoding="utf-8")
+    assert "原始漏洞方案开发者" in temproot_template and "原始漏洞方案仓库开发者" in (root / ".github/ISSUE_TEMPLATE/temproot-upload.yml").read_text(encoding="utf-8")
 
 
 if __name__ == "__main__":
@@ -318,4 +338,4 @@ if __name__ == "__main__":
     check_adapter_framework_package()
     check_upload_security_scan()
     check_upload_identity_security()
-    print("源码构建器校验通过：Kotlin Xposed、Kotlin 原生插件、Java Xposed、作用域与日志规范化、框架包名适配、上传 Root 安全检测、上传身份与附件下载安全、更新校验与已有模块保护")
+    print("源码构建器校验通过：Kotlin Xposed、Kotlin 原生插件、Java Xposed、作用域与日志规范化、框架包名适配、上传 Root 安全检测、上传身份与附件下载安全、原始开源开发者更新授权、更新校验与已有模块保护")

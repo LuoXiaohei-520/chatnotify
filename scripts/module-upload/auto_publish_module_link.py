@@ -60,7 +60,7 @@ def format_rejected_with_policy(reason="", cleanup=None, *, automatic=False):
             "",
             f"- 驳回原因：{text}",
             "",
-            f"只有原上传者、管理员显式绑定的维护者或站点管理员可以更新已有模块；如需变更，请联系管理员 @{base.OWNER_LOGIN}。",
+            f"只有原上传者、原始开源模块开发者、管理员显式绑定的维护者或站点管理员可以更新已有模块；如需变更，请联系管理员 @{base.OWNER_LOGIN}。",
         ])
     return _ORIGINAL_FORMAT_REJECTED(reason, cleanup, automatic=automatic)
 

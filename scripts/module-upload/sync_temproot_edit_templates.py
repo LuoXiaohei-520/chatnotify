@@ -112,7 +112,7 @@ def build_template(item: dict[str, Any]) -> bytes:
         "textarea",
         "maintainers",
         "维护者 GitHub 账号",
-        description="仅管理员可绑定；每行一个 GitHub 用户名或「用户名 | 数字ID」；留空会清空。原上传者始终保留更新权限，这里列出的维护者和管理员也可以更新该方案。",
+        description="仅管理员可绑定；每行一个 GitHub 用户名或「用户名 | 数字ID」；留空会清空。原上传者与原始漏洞方案开发者始终保留更新权限，这里列出的维护者和管理员也可以更新该方案。",
         value=format_maintainers(item.get("maintainers")),
     )
     lines += field("textarea", "author_link", "开发者关注链接", description="每行一个 http/https 链接；清空可移除", value="\n".join(links))
