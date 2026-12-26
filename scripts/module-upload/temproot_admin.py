@@ -20,6 +20,7 @@ from urllib.parse import urlparse
 import requests
 
 OWNER_LOGIN = "LuoXiaohei-520"
+OWNER_ID = "364814996"
 GITEE_REPO = os.environ.get("GITEE_TEMPROOT_REPO", "LuoXiaohei520/chatnotify-temproot-repo").strip()
 GITEE_TOKEN = os.environ.get("GITEE_TOKEN", "").strip()
 GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "").strip()
@@ -27,7 +28,9 @@ GITHUB_REPO = os.environ.get("GITHUB_REPOSITORY", "LuoXiaohei-520/chatnotify").s
 ISSUE_NUMBER = os.environ.get("ISSUE_NUMBER", "").strip()
 ISSUE_TITLE = os.environ.get("ISSUE_TITLE", "").strip()
 ISSUE_AUTHOR = os.environ.get("ISSUE_AUTHOR", "").strip()
+ISSUE_AUTHOR_ID = os.environ.get("ISSUE_AUTHOR_ID", "").strip()
 ACTOR = os.environ.get("ACTOR", "").strip()
+ACTOR_ID = os.environ.get("ACTOR_ID", "").strip()
 ISSUE_BODY = os.environ.get("ISSUE_BODY", "").replace("\r\n", "\n")
 MODE_RE = {
     "edit": re.compile(r"^\[方案修改\]\s*([a-z0-9][a-z0-9._-]{0,63})\s*$"),
@@ -102,6 +105,17 @@ def github_request(method: str, path: str, payload: dict[str, Any] | None = None
     )
 
 
+def github_user_request(login: str) -> requests.Response:
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "ChatNotify-TempRoot-Admin",
+    }
+    if GITHUB_TOKEN:
+        headers["Authorization"] = f"Bearer {GITHUB_TOKEN}"
+    return requests.get(f"https://api.github.com/users/{login}", headers=headers, timeout=30)
+
+
 def github_comment(body: str) -> None:
     if ISSUE_NUMBER:
         github_request("POST", f"issues/{ISSUE_NUMBER}/comments", {"body": body})
@@ -123,10 +137,12 @@ def parse_title(title: str) -> tuple[str, str]:
 
 
 def require_admin(mode: str) -> None:
-    if ISSUE_AUTHOR != OWNER_LOGIN or (ACTOR and ACTOR != OWNER_LOGIN):
+    author_id = ISSUE_AUTHOR_ID if ISSUE_AUTHOR_ID.isdigit() else ""
+    actor_id = ACTOR_ID if ACTOR_ID.isdigit() else ""
+    if not author_id or not actor_id or author_id != OWNER_ID or actor_id != OWNER_ID:
         raise AdminError(
             f"仅管理员账号 @{OWNER_LOGIN} 可以{MODE_LABELS[mode]}临时 Root 方案"
-            f"（当前提交账号：@{ISSUE_AUTHOR or ACTOR or '未知'}）"
+            f"（当前提交账号：@{ISSUE_AUTHOR or ACTOR or '未知'}，需要 Issue 作者和操作者均为管理员本人）"
         )
 
 
@@ -257,6 +273,52 @@ def verify_payload_bytes(entry: dict[str, Any], data: bytes) -> None:
         raise AdminError("方案载荷大小与索引不一致")
 
 
+MAX_MAINTAINERS = 20
+LOGIN_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
+
+
+def resolve_maintainers(text: str) -> list[dict[str, str]]:
+    entries: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        login = ""
+        if "|" in line:
+            login_part, id_part = [part.strip() for part in line.split("|", 1)]
+            uid = id_part.lstrip("@").strip()
+            login = login_part.lstrip("@").strip()
+            if not uid.isdigit() or not 0 < len(uid) <= 20:
+                raise AdminError("维护者「用户名 | 数字ID」格式错误：数字ID 必须是纯数字")
+            if login and not LOGIN_RE.fullmatch(login):
+                raise AdminError("维护者用户名格式无效")
+        else:
+            token = line.lstrip("@").strip()
+            if token.isdigit():
+                uid = token
+                if not 0 < len(uid) <= 20:
+                    raise AdminError("维护者数字ID 长度超出范围")
+            else:
+                if not LOGIN_RE.fullmatch(token):
+                    raise AdminError("维护者 GitHub 用户名格式无效")
+                response = github_user_request(token)
+                if response.status_code != 200:
+                    raise AdminError(f"无法解析 GitHub 账号 @{token}（HTTP {response.status_code}），请填写「用户名 | 数字ID」")
+                data = response.json()
+                uid = str(data.get("id") or "").strip()
+                login = str(data.get("login") or "").strip()
+                if not uid.isdigit():
+                    raise AdminError(f"GitHub 账号 @{token} 缺少数字ID")
+        if uid in seen:
+            continue
+        seen.add(uid)
+        entries.append({"id": uid, "login": login} if login else {"id": uid})
+        if len(entries) > MAX_MAINTAINERS:
+            raise AdminError(f"维护者最多 {MAX_MAINTAINERS} 个")
+    return entries
+
+
 def apply_edit_fields(current: dict[str, Any], body: str, scheme_id: str) -> tuple[dict[str, Any], list[str]]:
     meta = copy.deepcopy(current)
     changed: list[str] = []
@@ -354,6 +416,17 @@ def apply_edit_fields(current: dict[str, Any], body: str, scheme_id: str) -> tup
         if declarations != old_declarations:
             meta["openSource"] = declarations
             changed.append("开源项目声明")
+
+    maintainers_text = section(body, "维护者 GitHub 账号")
+    if maintainers_text is not None:
+        maintainers = resolve_maintainers(maintainers_text)
+        old_maintainers = current.get("maintainers") if isinstance(current.get("maintainers"), list) else []
+        if maintainers != old_maintainers:
+            if maintainers:
+                meta["maintainers"] = maintainers
+            else:
+                meta.pop("maintainers", None)
+            changed.append("维护者 GitHub 账号")
 
     if not changed:
         raise AdminError("没有填写需要修改的方案信息")
@@ -484,8 +557,11 @@ def do_downgrade(scheme_id: str, token: str) -> str:
             raise AdminError(f"没有找到低于当前版本 versionCode={current_code} 的可降级历史版本")
         code, historical_entry, payload_data, commit = chosen
         restored = copy.deepcopy(historical_entry)
-        if current.get("uploader"):
-            restored["uploader"] = current["uploader"]
+        for identity_key in ("uploader", "uploaderId", "maintainers"):
+            if identity_key in current:
+                restored[identity_key] = copy.deepcopy(current[identity_key])
+            else:
+                restored.pop(identity_key, None)
         filename = payload_filename(restored)
         payload_path = Path(tmp) / "payloads" / filename
         payload_path.parent.mkdir(exist_ok=True)
