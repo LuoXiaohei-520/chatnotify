@@ -68,7 +68,7 @@ body:
     attributes:
       label: "支持的作用域版本"
       description: "每行一条；清空可移除"
-      value: "游戏魔盒V15.0.08.02_de"
+      value: "游戏魔盒V15.0.08.02_de\n游戏魔盒V15.0.10.00"
     validations:
       required: false
   - type: input
@@ -90,7 +90,7 @@ body:
     attributes:
       label: "更新日志"
       description: "每行一条，提交后自动编号；清空可移除"
-      value: "1. 首个版本"
+      value: "1. 适配游戏魔盒 15.0.10.00，王者荣耀肩键判断同时兼容新旧版本的方法名（m1 / n1）。"
     validations:
       required: false
   - type: textarea
