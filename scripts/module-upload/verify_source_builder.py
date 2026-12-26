@@ -287,6 +287,27 @@ def check_upload_identity_security() -> None:
     assert "364814996" in (root / ".github/workflows/admin-verify.yml").read_text(encoding="utf-8")
     assert "维护者 GitHub 账号" in (root / "scripts/module-upload/sync_edit_templates.py").read_text(encoding="utf-8")
     assert "维护者 GitHub 账号" in (root / ".github/ISSUE_TEMPLATE/module-edit.yml").read_text(encoding="utf-8")
+    assert pm.update_target_from_title("[模块更新] demo-1") == "demo-1"
+    assert pm.update_target_from_title("[模块上传] demo-1") == ""
+    for bad_title in ("[模块更新]", "[模块更新] bad id", "[模块更新] ../demo"):
+        try:
+            pm.update_target_from_title(bad_title)
+        except pm.PublishError:
+            pass
+        else:
+            raise AssertionError(f"非法更新标题未被拒绝：{bad_title}")
+    upload_workflow = (root / ".github/workflows/module-upload.yml").read_text(encoding="utf-8")
+    assert "[模块更新]" in upload_workflow and "ISSUE_TITLE:" in upload_workflow
+    temproot_workflow = (root / ".github/workflows/temproot-upload.yml").read_text(encoding="utf-8")
+    assert "[方案更新]" in temproot_workflow and "ISSUE_TITLE:" in temproot_workflow
+    module_template = (root / ".github/ISSUE_TEMPLATE/module-update.yml").read_text(encoding="utf-8")
+    assert 'title: "[模块更新] "' in module_template and "label: 模块包" in module_template
+    temproot_template = (root / ".github/ISSUE_TEMPLATE/temproot-update.yml").read_text(encoding="utf-8")
+    assert 'title: "[方案更新] "' in temproot_template and "label: 方案源码 / APK / 方案包" in temproot_template
+    duplicate_src = (root / "scripts/module-upload/duplicate_detector.py").read_text(encoding="utf-8")
+    assert "update_target_from_title" in duplicate_src and "版本必须高于旧版本" in duplicate_src
+    publish_src = (root / "scripts/module-upload/publish_module.py").read_text(encoding="utf-8")
+    assert "preservedExisting" in publish_src and "remove_index=False" in publish_src
 
 
 if __name__ == "__main__":
@@ -297,4 +318,4 @@ if __name__ == "__main__":
     check_adapter_framework_package()
     check_upload_security_scan()
     check_upload_identity_security()
-    print("源码构建器校验通过：Kotlin Xposed、Kotlin 原生插件、Java Xposed、作用域与日志规范化、框架包名适配、上传 Root 安全检测、上传身份与附件下载安全")
+    print("源码构建器校验通过：Kotlin Xposed、Kotlin 原生插件、Java Xposed、作用域与日志规范化、框架包名适配、上传 Root 安全检测、上传身份与附件下载安全、更新校验与已有模块保护")

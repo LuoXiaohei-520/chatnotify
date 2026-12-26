@@ -63,7 +63,7 @@ def _daily_upload_count(author: str, author_id: str = "") -> int | None:
             )
             if not same_author:
                 continue
-            if not str(item.get("title") or "").startswith("[模块上传]"):
+            if not str(item.get("title") or "").startswith(("[模块上传]", "[模块更新]")):
                 continue
             if item.get("state") != "closed" or item.get("state_reason") != "completed":
                 continue
@@ -88,7 +88,7 @@ def _enforce_daily_limit() -> None:
     uploaded_today = _daily_upload_count(author, os.environ.get("ISSUE_AUTHOR_ID", ""))
     if uploaded_today is not None and uploaded_today >= DAILY_UPLOAD_LIMIT:
         raise base.PublishError(
-            f"每个账号每天最多上传 {DAILY_UPLOAD_LIMIT} 个模块，今天已成功上传 {uploaded_today} 个，请明天再试。"
+            f"每个账号每天最多上传或更新 {DAILY_UPLOAD_LIMIT} 次模块，今天已成功提交 {uploaded_today} 次，请明天再试。"
         )
 
 
@@ -183,6 +183,9 @@ def main() -> int:
 
     def load_issue_context_with_blocklist() -> dict[str, Any]:
         issue_context = original_load_issue_context()
+        title = str(issue_context.get("title") or "").strip()
+        if title:
+            os.environ["ISSUE_TITLE"] = title
         user = issue_context.get("user") if isinstance(issue_context.get("user"), dict) else {}
         author = str(user.get("login") or os.environ.get("ISSUE_AUTHOR", "")).strip()
         if author:

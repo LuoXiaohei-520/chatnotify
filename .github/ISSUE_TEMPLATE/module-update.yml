@@ -1,0 +1,29 @@
+name: 更新扩展模块
+description: 从 App「云端上传更新管理」选择已上传模块后，上传新版源码 zip 或 APK；云端校验版本必须高于旧版本并执行安全检测
+title: "[模块更新] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        本表单用于更新已上传的扩展模块。请保留标题开头的「[模块更新] 模块编号」，编号必须与要更新的目标模块一致（从 App「云端上传更新管理」进入会自动填入）。
+        - 版本必须高于正式版和测试版当前版本，相同或更低版本会被自动驳回；
+        - 仅原上传者、管理员显式绑定的维护者或站点管理员可以更新；
+        - 上传后云端会自动执行恶意代码检测与危险代码静态检测，通过后发布到测试版。
+  - type: textarea
+    id: package
+    attributes:
+      label: 模块包
+      description: 上传新版模块源码 zip、已编译模块 APK 或含 APK 的 zip，模块编号必须与标题中的目标模块一致，版本必须高于旧版本；上传完成后保留 github.com 链接。
+      placeholder: 点这里上传新版源码 zip 或 APK，上传完成后出现链接再提交。
+    validations:
+      required: true
+  - type: textarea
+    id: changelog
+    attributes:
+      label: 更新日志
+      description: 选填；一行一条，会写入模块更新日志。
+      placeholder: |
+        例如：
+        1. 修复已知问题。
+    validations:
+      required: false

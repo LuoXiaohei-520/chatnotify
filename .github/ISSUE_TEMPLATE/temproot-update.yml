@@ -1,0 +1,63 @@
+name: 更新临时 Root 方案
+description: 从 App「云端上传更新管理」选择已上传方案后，上传新版方案源码 zip、APK 或方案包；云端校验版本必须高于旧版本并执行安全检测
+title: "[方案更新] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        本表单用于更新已上传的临时 Root 方案。请保留标题开头的「[方案更新] 方案标识」，方案标识必须与要更新的目标方案一致（从 App「云端上传更新管理」进入会自动填入）。
+        - 版本必须高于当前最新版本，相同或更低版本会被自动驳回；
+        - 仅原上传者、管理员显式绑定的维护者或站点管理员可以更新；
+        - 上传后会自动检测是否为临时 Root 方案、校验并提取载荷、执行安全检测，通过后同步到临时 Root 方案仓库。
+  - type: textarea
+    id: package
+    attributes:
+      label: 方案源码 / APK / 方案包
+      description: 上传新版方案源码 zip、APK、含 APK 的 zip、单个 aarch64 ELF 或 UAR 方案 zip；方案适配多个内核时，请按「支持的内核」顺序逐个上传每个内核对应的方案包并保留全部链接。
+      placeholder: 点这里上传新版方案源码 zip、APK 或方案包，上传完成后出现链接再提交。
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本号
+      description: 选填；不填会从新版方案包/APK/源码配置自动识别，仍保留原方案版本号。
+      placeholder: 例如：1.25
+    validations:
+      required: false
+  - type: input
+    id: version_code
+    attributes:
+      label: 版本代码
+      description: 必填或可从新版方案包自动识别；必须是大于旧版本的正整数，否则会被自动驳回。
+      placeholder: 例如：26
+    validations:
+      required: false
+  - type: textarea
+    id: kernel
+    attributes:
+      label: 支持的内核
+      description: 选填；每行一个内核版本，多个方案包按这里的顺序一一对应；留空会从新版方案包/UAR profile/源码配置自动识别。
+      validations:
+        required: false
+  - type: dropdown
+    id: engine
+    attributes:
+      label: 执行方式
+      description: 默认选“自动识别”即可，留空也会自动识别。
+      options:
+        - 自动识别（推荐）
+        - 需 ADB（legacy）
+        - 无需 ADB（uar-v19）
+    validations:
+      required: false
+  - type: textarea
+    id: changelog
+    attributes:
+      label: 更新日志
+      description: 选填；一行一条。
+      placeholder: |
+        例如：
+        1. 修复已知问题。
+    validations:
+      required: false

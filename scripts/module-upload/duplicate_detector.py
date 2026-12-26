@@ -319,6 +319,13 @@ def check_duplicate(meta: dict[str, Any], dex: bytes) -> None:
     actor_id = base.current_actor_id()
     if not actor_id:
         raise base.ModuleRejected("", "beta", "缺少 GitHub 身份编号，无法确认更新权限，已驳回")
+    update_target = base.update_target_from_title(os.environ.get("ISSUE_TITLE", ""))
+    if update_target and candidate_id != update_target:
+        raise base.ModuleRejected(
+            "",
+            "beta",
+            f"上传的模块包编号 `{candidate_id}` 与要更新的模块 `{update_target}` 不一致，请上传目标模块的新版本包",
+        )
     candidate_code = meta.get("versionCode")
     same_id_entries: list[tuple[str, str, dict[str, Any]]] = []
     targets: list[tuple[str, str, dict[str, Any]]] = []
@@ -336,30 +343,64 @@ def check_duplicate(meta: dict[str, Any], dex: bytes) -> None:
             else:
                 targets.append((channel, existing_id, item))
 
+    if update_target and not same_id_entries:
+        raise base.ModuleRejected(
+            "",
+            "beta",
+            f"要更新的模块 `{update_target}` 不存在，请改用上传新模块",
+        )
+    uploader = ""
+    uploader_id = ""
+    maintainers: list[dict[str, str]] = []
+    seen_ids: set[str] = set()
+    for _channel, _existing_id, item in same_id_entries:
+        login = str(item.get("uploader") or "").strip()
+        if login and not uploader:
+            uploader = login
+        uid = base.norm_user_id(item.get("uploaderId"))
+        if uid and not uploader_id:
+            uploader_id = uid
+        for entry in base.normalize_maintainers(item.get("maintainers")):
+            entry_id = base.norm_user_id(entry.get("id"))
+            if entry_id and entry_id not in seen_ids:
+                seen_ids.add(entry_id)
+                maintainers.append(entry)
+    identity: dict[str, Any] = {}
+    if uploader:
+        identity["uploader"] = uploader
+    if uploader_id:
+        identity["uploaderId"] = uploader_id
+    if maintainers:
+        identity["maintainers"] = maintainers
     for channel, existing_id, item in same_id_entries:
         old_code = item.get("versionCode")
-        if (
-            isinstance(old_code, int)
-            and isinstance(candidate_code, int)
-            and candidate_code < old_code
-            and not is_admin_id(actor_id)
-        ):
-            raise base.ModuleRejected(
-                "",
-                "beta",
-                f"不允许降级：模块 `{existing_id}` 在{channel}当前版本为 versionCode={old_code}，"
-                f"本次上传的是旧版本 versionCode={candidate_code}，请联系管理员 @{ADMIN_LOGIN} 处理",
-            )
-        if not _is_update_authorized(actor_id, item):
-            raise base.ModuleRejected(
-                "",
-                "beta",
-                f"无权更新已有模块：`{existing_id}` 仅原上传者、管理员显式绑定的维护者或站点管理员可以更新，"
-                f"请使用原上传账号，或联系管理员 @{ADMIN_LOGIN} 处理",
-            )
+        old_version = str(item.get("version") or "").strip()
+        if isinstance(old_code, int) and isinstance(candidate_code, int):
+            if candidate_code == old_code or (update_target and candidate_code < old_code):
+                raise base.ModuleRejected(
+                    "",
+                    "beta",
+                    f"版本必须高于旧版本：模块 `{existing_id}` 在{channel}当前版本为 "
+                    f"{('v' + old_version + ' ') if old_version else ''}versionCode={old_code}，"
+                    f"本次上传 versionCode={candidate_code}，请提升版本后重试",
+                )
+            if candidate_code < old_code and not is_admin_id(actor_id):
+                raise base.ModuleRejected(
+                    "",
+                    "beta",
+                    f"不允许降级：模块 `{existing_id}` 在{channel}当前版本为 versionCode={old_code}，"
+                    f"本次上传的是旧版本 versionCode={candidate_code}，请联系管理员 @{ADMIN_LOGIN} 处理",
+                )
+    if same_id_entries and not _is_update_authorized(actor_id, identity):
+        existing_id = same_id_entries[0][1]
+        raise base.ModuleRejected(
+            "",
+            "beta",
+            f"无权更新已有模块：`{existing_id}` 仅原上传者、管理员显式绑定的维护者或站点管理员可以更新，"
+            f"请使用原上传账号，或联系管理员 @{ADMIN_LOGIN} 处理",
+        )
     if same_id_entries:
-        beta_identity = next((item for channel, _id, item in same_id_entries if channel == "测试版"), None)
-        base.apply_identity_to_meta(meta, beta_identity or same_id_entries[0][2])
+        base.apply_identity_to_meta(meta, identity)
 
     if not targets:
         return

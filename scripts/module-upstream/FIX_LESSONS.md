@@ -124,3 +124,10 @@
 - 现象/根因：`publish_module.extract_attachment_urls` 只做子串匹配，攻击者可用 `https://attacker/?github.com/user-attachments/` 或外跳重定向让 `download_attachment` 携带 workflow 的 `Authorization: Bearer` 令牌；`duplicate_detector` 只按登录名认原上传者和开源链接开发者，跨平台同名/往作者关注链接填自己账号即可冒领更新权限或查重豁免；多个模块 workflow 未传 `ISSUE_AUTHOR_ID/ACTOR_ID`，管理员检查在 `ACTOR` 为空时跳过，`admin-verify.yml` 也只比登录名；`link_source.py` 把 GitHub token 发给 gitee.com 且用 `netloc.split(':')` 判主机可被 `github.com:443@evil.com` 绕过，`_zip_repo` 未跳过符号链接；黑名单只按登录名记录，改名可绕过。
 - 修复：附件 URL 改为严格 `https://` 前缀白名单，`download_safe_url` 不发送任何 Authorization、禁用自动重定向并逐跳校验可信主机；新增不可变 GitHub 数字 ID 身份模型（`uploaderId/maintainers[].id`，管理员 `364814996`），上传/编辑/降级/转正/下架 workflow 全部传递 `ISSUE_AUTHOR_ID/ACTOR_ID`，管理员双重 ID 校验、上传者 ID 只取 Issue 作者；查重豁免只认上传者 ID 与管理员显式绑定的维护者 ID，保留线上模块身份字段；转正更新正式版已有模块额外校验正式版条目维护者；`link_source.py` 下载无 token、严格主机与路径校验、跳过符号链接；黑名单优先按 `id:<数字ID>` 记录/查询；Issue 模板与 `sync_edit_templates.py` 增加维护者字段并更新权限说明。
 - 回归门禁：`verify_source_builder.py` 断言附件 URL 放行/拒绝、数字 ID 鉴权与 workflow 身份变量；本地对抗测试覆盖重定向到外域拒绝且不携带 Authorization、同名不同 ID 拒绝、旧模块无 ID 仅管理员可管理、维护者 ID 放行、登录名/开源链接不再授权、黑名单改名仍累计；推送后回读 raw 并确认 `sync-edit-templates` 工作流生成的 `module-edit-*.yml` 含「维护者 GitHub 账号」。
+
+
+## 18. 云端上传更新缺少严格门禁，且驳回清理可能误删已有模块
+
+- 现象/根因：新增「上传更新模块/上传更新方案」后，如果沿用普通 `[模块上传]`/`[方案上传]` 链路，无法限定目标编号、无法保证版本必须高于旧版本，管理员还能降级覆盖；更严重的是原驳回清理直接按上传包 `id` 删除线上模块，攻击者或维护者上传同编号坏包/低版本包时，会把原模块的索引与 zip/source 文件一起删掉。
+- 修复：新增 `[模块更新]`/`[方案更新]` 标题与 `module-update.yml`/`temproot-update.yml` 表单，云端强制上传包编号与标题目标一致、目标必须存在、版本代码严格大于正式版和测试版/当前最新版本（管理员同样不能同版本或降级），并保留原有安全检测；身份按正式版与测试版合并后的 `uploaderId` 与 `maintainers[].id` 校验并回写索引，避免旧通道缺少 `uploaderId` 导致误拒或身份丢失；驳回清理改为先读实时索引，已有同编号模块一律保留原条目与文件，仅清理不存在的孤儿文件且不删除索引。
+- 回归门禁：`verify_source_builder.py` 必须检查更新模板/workflow/`ISSUE_TITLE`、更新标题解析、严格版本拒绝提示与已有模块保留逻辑；本地对抗测试覆盖编号不一致、目标不存在、低版本/同版本（含管理员）、无权限、跨通道身份合并、驳回不删除已有模块；发布后回读线上模板、脚本 SHA-256 与索引校验。

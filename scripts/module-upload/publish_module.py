@@ -37,6 +37,7 @@ DOWNLOAD_BASE = os.environ.get(
     "https://gitee.com/LuoXiaohei520/chatnotify-modules-beta/raw/master/modules",
 ).rstrip("/")
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,48}$")
+MODULE_UPDATE_PREFIX = "[模块更新]"
 ENTRY_RE = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$.]*$")
 SCOPE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+$")
 URL_RE = re.compile(r"https?://[^\s<>\"'\)]+")
@@ -216,6 +217,17 @@ def issue_section(body: str, heading: str) -> str:
     pattern = re.compile(r"^###\s*" + re.escape(heading) + r"\s*$(.*?)(?=^###\s|\Z)", re.M | re.S)
     match = pattern.search(body)
     return match.group(1).strip() if match else ""
+
+
+def update_target_from_title(title: str) -> str:
+    """从「[模块更新] 模块编号」标题中取出目标模块编号；普通上传返回空字符串。"""
+    text = str(title or "").strip()
+    if not text.startswith(MODULE_UPDATE_PREFIX):
+        return ""
+    target = text[len(MODULE_UPDATE_PREFIX):].strip()
+    if not ID_RE.fullmatch(target):
+        raise PublishError("「模块更新」标题格式必须是「[模块更新] 模块编号」，模块编号只能包含字母、数字、下划线和短横线")
+    return target
 
 
 def normalize_changelog(text: str) -> str:
@@ -2365,9 +2377,11 @@ def publish(meta: dict[str, Any], dex: bytes, changelog: str) -> dict[str, Any]:
     entry["md5"] = file_md5
     entry["downloadUrl"] = f"{DOWNLOAD_BASE}/{module_id}.zip"
     if existing:
+        identity = identity_from_entry(existing)
+        identity.update(identity_from_entry(meta))
         for key in IDENTITY_KEYS:
             entry.pop(key, None)
-        entry.update(identity_from_entry(existing))
+        entry.update(identity)
         entry_index = modules.index(existing)
         modules[entry_index] = entry
     else:
@@ -2437,6 +2451,7 @@ def load_issue_context() -> dict[str, Any]:
         if response is not None:
             raise PublishError(f"读取 GitHub Issue 失败（HTTP {response.status_code}）")
     return {
+        "title": os.environ.get("ISSUE_TITLE", ""),
         "body": os.environ.get("ISSUE_BODY", ""),
         "user": {
             "login": os.environ.get("ISSUE_AUTHOR", ""),
@@ -2604,13 +2619,26 @@ def format_final_success(result: dict[str, Any]) -> str:
 
 
 def cleanup_rejected_files(module_id: str, channel: str, reason: str) -> dict[str, Any]:
-    """驳回后删除该模块在对应仓库中的索引条目和全部关联文件。"""
+    """驳回时只清理本次上传可能留下的孤儿文件，绝不删除已存在的模块或文件。"""
     if not module_id:
-        return {"ok": False, "error": "未能识别被驳回模块的编号，未执行文件清理"}
+        return {"ok": True, "skipped": True, "moduleId": "", "channel": channel, "entryRemoved": False, "deleted": []}
     try:
+        import atomic_index
         import module_files
 
-        result = module_files.cleanup_module(sys.modules[__name__], channel, module_id, reason)
+        pub = sys.modules[__name__]
+        module_files.configure_repo(pub, channel)
+        index, _sha = atomic_index.read_live_index(pub)
+        if any(isinstance(item, dict) and item.get("id") == module_id for item in index.get("modules", [])):
+            return {
+                "ok": True,
+                "preservedExisting": True,
+                "moduleId": module_id,
+                "channel": channel,
+                "entryRemoved": False,
+                "deleted": [],
+            }
+        result = module_files.cleanup_module(pub, channel, module_id, reason, remove_index=False)
         result["ok"] = True
         return result
     except Exception as exc:  # noqa: BLE001 - 驳回结果必须返回并说明清理失败
@@ -2619,15 +2647,22 @@ def cleanup_rejected_files(module_id: str, channel: str, reason: str) -> dict[st
 
 
 def format_cleanup_result(cleanup: dict[str, Any] | None) -> list[str]:
-    if not cleanup:
+    if not cleanup or cleanup.get("skipped"):
         return []
+    if cleanup.get("preservedExisting"):
+        return [
+            "",
+            "### 已有模块已保留",
+            "",
+            f"- 检测到模块 `{cleanup.get('moduleId') or ''}` 已存在，本次驳回不会删除或修改原模块及文件。",
+        ]
     if cleanup.get("ok"):
         deleted = cleanup.get("deleted") or []
         return [
             "",
             "### 残留文件清理",
             "",
-            f"- 已清理模块 `{cleanup.get('moduleId') or ''}` 的关联文件 {len(deleted)} 个"
+            f"- 已清理模块 `{cleanup.get('moduleId') or ''}` 的残留文件 {len(deleted)} 个"
             + ("（并已移除仓库索引条目）" if cleanup.get("entryRemoved") else ""),
         ]
     return [
