@@ -23,7 +23,7 @@
 
 - 入参：`UPSTREAM_DIR` 为已解压的上游源码目录，`OUTPUT_ZIP` 为必须生成的模块包路径，`UPSTREAM_TAG` 为上游版本或 `branch-<短SHA>`，`UPSTREAM_REPO` 为上游仓库，`UPSTREAM_ASSETS_JSON` 为 Release 资产列表，`STABLE_META_JSON` 为当前模块元数据 JSON 路径。
 - `origin-notify-island.py`、`iqoo-fan-rpm.py` 直接从上游源码转换编译。
-- `fucsuperx.py`、`originmodifier.py`、`origin-atomiclyric.py` 使用适配源码快照 `adapters-src/<id>.zip`（存放在测试版仓库）；快照版本与上游不一致时明确报错并通过 Issue 通知上传开发者。
+- `fucsuperx.py`、`originmodifier.py`、`origin-atomiclyric.py` 使用适配源码快照 `adapters-src/<id>.zip`（存放在测试版仓库）；快照版本与上游不一致时明确报错并通过 Issue 通知上传开发者。更新快照时必须同步 `snapshot.json` 的 `tag/sourceTag`、源码与 `module.json`；快照内 `module.json` 是页面/设置/简介的权威来源。同一 Issue 的相同失败通知只评论一次，避免定时任务重复刷屏。
 - 校验脚本 `adapters/<模块id>_verify.py` 接收同一环境变量，检查入口类、关键类/字符串、设置项与模块包结构，退出码 0 才允许发布。
 
 ## 适配硬规则（永久生效）
@@ -42,3 +42,5 @@
 
 10. **兼容层反射查找参数必须完整**。`XposedHelpers.findMethodExact` 的参数类型没有末尾回调，禁止复用会丢弃最后一项的 `parameterTypes`；必须使用 `classTypes` 保留全部参数类型，缺失类/方法时输出「未找到类/未找到方法」诊断再抛错。`verify_source_builder.py` 必须断言 `findMethodExact` 使用 `classTypes(parameterTypes)` 且 `classTypes` 使用 `new Class<?>[values.length]`，避免无参查找数组越界或被静默吞异常导致“模块已加载但 0 挂钩”。
 11. **系统框架目标类不能用包默认 ClassLoader 查找，加载失败必须让宿主重试**。`system_server` 的 `onPackageReady` 传入的默认包 loader 看不到 `vivo-services.jar` 中的 `com.vivo.services.vivolight.*`，且宿主提前写入 `loadedPlugins` 后会跳过 `onSystemServerStarting` 提供的正确 `selfLoader` 重试；兼容层 `XposedPluginAdapter` 必须把模块入口异常抛回宿主，`XposedHelpers.findClass` 必须回退父子 loader 链与线程上下文 ClassLoader，系统框架模块解析不到可用 loader 时必须抛错等待重试。`verify_source_builder.py` 必须断言异常重抛与 loader 回退逻辑，发布前用固件 dex 跑目标类/方法离线校验；真机日志出现「未找到类」时优先核对 ClassLoader、宿主重试日志与目标 jar 路径，不能只改类名匹配。
+
+12. **快照适配必须同步页面/设置元数据并避免失败通知刷屏**。FucSuperX 等使用 `adapters-src/<id>.zip` 的适配器遇到新上游时，必须更新快照的 `snapshot.json`（tag/sourceTag）、源码和 `module.json`；`fucsuperx.py` 的 `apply_snapshot_meta` 必须把快照中的 `settings/pages/description` 等描述字段合并进发布元数据（不得只继承旧索引导致 4.4.1 多任务页、iOS 状态栏选项丢失），固定简介为 `OriginOS 7 液态玻璃与界面定制模块`，并继续调用 `preserve_hot_toggle`。verify 必须检查新增关键类/设置项/页面/选项（`LauncherRecents`、`RecentsConfig`、`IosLayout`、`SbWifiGeometry`、`recents_*`、`sb_capsule_ios_*`、`sb_capsule_wifi_style`、`sb_capsule_gap`、`recents` 页面、`sb_capsule_style=5`）。`sync_upstream.py` 的 `notify_issue` 必须先检查已有评论，相同失败正文不得重复追加。
