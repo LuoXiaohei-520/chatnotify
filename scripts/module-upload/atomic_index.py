@@ -10,6 +10,8 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
+import version_history
+
 
 def read_live_index(pub: Any) -> tuple[dict[str, Any], str]:
     """通过 contents API 读取最新 modules.json，避开 raw 地址最长 60 秒的 CDN 缓存。"""
@@ -144,6 +146,7 @@ def publish_admin_downgrade(
     pub.put_file(f"modules/{module_id}.zip", canonical, message)
     replace_module_entry(pub, module_id, entry, message, allow_downgrade=True)
     pub.verify_online(module_id, version_code, canonical)
+    version_history.record_version(pub, module_id, version, version_code, message)
     return {
         "id": module_id,
         "name": meta["name"],
@@ -186,7 +189,15 @@ def publish_with_atomic_index(
     pub.fetch_index = live_fetch
     pub.put_file = atomic_put
     try:
-        return publish_func(meta, dex, changelog)
+        result = publish_func(meta, dex, changelog)
     finally:
         pub.fetch_index = original_fetch
         pub.put_file = original_put
+    version_history.record_version(
+        pub,
+        module_id,
+        str(meta.get("version") or ""),
+        meta.get("versionCode"),
+        f"记录扩展模块版本 {module_id} {meta.get('version') or ''} ({meta.get('versionCode')})",
+    )
+    return result
