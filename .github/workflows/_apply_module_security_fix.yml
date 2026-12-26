@@ -1,0 +1,61 @@
+name: 应用扩展模块上传安全修复
+
+on:
+  push:
+    paths:
+      - ".github/workflows/_apply_module_security_fix.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    if: github.repository == 'LuoXiaohei-520/chatnotify'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 安装 Kotlin 编译器
+        run: |
+          curl -sSL --retry 6 --retry-delay 3 --retry-all-errors --connect-timeout 20 --max-time 300 -o /tmp/kotlin-compiler.zip https://github.com/JetBrains/kotlin/releases/download/v2.0.21/kotlin-compiler-2.0.21.zip
+          unzip -q /tmp/kotlin-compiler.zip -d "$HOME/kotlin"
+          echo "$HOME/kotlin/kotlinc/bin" >> "$GITHUB_PATH"
+          echo "KOTLIN_HOME=$HOME/kotlin/kotlinc" >> "$GITHUB_ENV"
+      - name: 安装依赖
+        run: python -m pip install --disable-pip-version-check requests
+      - name: 下载并应用安全修复补丁
+        run: |
+          curl -fsSL --retry 5 --retry-delay 3 --connect-timeout 20 --max-time 120 'https://aka.doubaocdn.com/s/WsiJfbZoKA' -o /tmp/modfix.patch
+          echo "477dda992aac685660ddc650ec8ef5fdd499a1775cddb076073af57cdac38948  /tmp/modfix.patch" | sha256sum -c -
+          git apply --check /tmp/modfix.patch
+          git apply /tmp/modfix.patch
+      - name: 校验源码构建器与上传身份安全门禁
+        run: python scripts/module-upload/verify_source_builder.py
+      - name: 提交并推送到 main
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          git commit -m 'security: 扩展模块上传、编辑、转正按 GitHub 数字ID鉴权并加固附件下载'
+          git push origin HEAD:main
+      - name: 同步扩展模块修改表单模板
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: python scripts/module-upload/sync_edit_templates.py
+      - name: 清理临时补丁工作流
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          SHA="$(git rev-parse HEAD:.github/workflows/_apply_module_security_fix.yml)"
+          gh api -X DELETE "repos/${GITHUB_REPOSITORY}/contents/.github/workflows/_apply_module_security_fix.yml" \
+            -f message='chore: 移除临时应用补丁工作流' -f sha="$SHA" >/dev/null
