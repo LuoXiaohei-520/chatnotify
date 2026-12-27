@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import io
 import json
+import subprocess
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -161,6 +163,71 @@ public class JavaHook implements IXposedHookLoadPackage {
     assert meta["id"] == "com-example-javahook", meta
     assert meta["version"] == "1.0.2" and meta["versionCode"] == 3, meta
     assert b"JavaHook" in dex and b"XposedPluginAdapter" in dex
+
+
+def check_legacy_xposed_apk() -> None:
+    assert "public static XC_MethodHook.Unhook findAndHookMethod(" in pm.XPOSED_HELPERS_JAVA
+    assert "public static XC_MethodHook.Unhook findAndHookConstructor(" in pm.XPOSED_HELPERS_JAVA
+    aapt2 = pm.find_aapt2()
+    android_jar = pm.find_android_jar()
+    javac = pm.find_build_tool("javac", "测试旧版 Xposed APK")
+    d8 = pm.find_build_tool("d8", "测试旧版 Xposed APK")
+    with tempfile.TemporaryDirectory(prefix="chatnotify-legacy-apk-") as temp:
+        root = Path(temp)
+        (root / "res/values").mkdir(parents=True)
+        (root / "res/values/strings.xml").write_text(
+            '<?xml version="1.0" encoding="utf-8"?><resources>'
+            '<string name="app_name">旧版测试</string>'
+            '<string name="xposed_description">旧版 Xposed 说明</string>'
+            '<string-array name="xposed_scope"><item>com.android.packageinstaller</item></string-array>'
+            '</resources>', encoding="utf-8")
+        (root / "AndroidManifest.xml").write_text("""<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.legacyhook"
+    android:versionCode="7" android:versionName="1.2.3">
+    <application android:label="@string/app_name">
+        <meta-data android:name="xposedmodule" android:value="true" />
+        <meta-data android:name="xposeddescription" android:value="@string/xposed_description" />
+        <meta-data android:name="xposedscope" android:resource="@array/xposed_scope" />
+    </application>
+</manifest>
+""", encoding="utf-8")
+        (root / "assets").mkdir()
+        (root / "assets/xposed_init").write_text("com.example.legacyhook.LegacyHook\n", encoding="utf-8")
+        (root / "src/com/example/legacyhook").mkdir(parents=True)
+        (root / "src/com/example/legacyhook/LegacyHook.java").write_text(
+            "package com.example.legacyhook; public final class LegacyHook {}", encoding="utf-8")
+        compiled = root / "compiled.zip"
+        subprocess.run([aapt2, "compile", "--dir", str(root / "res"), "-o", str(compiled)], check=True, capture_output=True)
+        apk = root / "legacy.apk"
+        subprocess.run([
+            aapt2, "link", "-o", str(apk), "-I", android_jar,
+            "--manifest", str(root / "AndroidManifest.xml"), "-A", str(root / "assets"),
+            "--min-sdk-version", "29", "--target-sdk-version", "34", str(compiled),
+        ], check=True, capture_output=True)
+        classes = root / "classes"
+        classes.mkdir()
+        subprocess.run([
+            javac, "-source", "8", "-target", "8", "-bootclasspath", android_jar,
+            "-d", str(classes), str(root / "src/com/example/legacyhook/LegacyHook.java"),
+        ], check=True, capture_output=True)
+        classes_jar = root / "classes.jar"
+        with zipfile.ZipFile(classes_jar, "w") as jar:
+            for path in sorted(classes.rglob("*.class")):
+                jar.write(path, path.relative_to(classes).as_posix())
+        dex_dir = root / "dex"
+        dex_dir.mkdir()
+        subprocess.run([
+            d8, "--min-api", "29", "--lib", android_jar, "--output", str(dex_dir), str(classes_jar),
+        ], check=True, capture_output=True)
+        with zipfile.ZipFile(apk, "a", zipfile.ZIP_DEFLATED) as archive:
+            archive.write(dex_dir / "classes.dex", "classes.dex")
+        meta, dex = pm.parse_upload(apk.read_bytes())
+    assert meta["id"] == "com-example-legacyhook", meta
+    assert meta["name"] == "旧版测试" and meta["version"] == "1.2.3" and meta["versionCode"] == 7, meta
+    assert meta["description"] == "旧版 Xposed 说明" and meta["scope"] == ["com.android.packageinstaller"], meta
+    assert meta["entry"] == pm.LEGACY_XPOSED_ENTRY, meta
+    assert pm.dex_has_class(dex, "com.example.legacyhook.LegacyHook")
+    assert pm.dex_has_class(dex, pm.LEGACY_XPOSED_ENTRY)
 
 
 def check_scope_and_changelog_normalization() -> None:
@@ -334,6 +401,7 @@ if __name__ == "__main__":
     check_xposed_kotlin()
     check_native_kotlin()
     check_java_xposed()
+    check_legacy_xposed_apk()
     check_scope_and_changelog_normalization()
     check_adapter_framework_package()
     check_upload_security_scan()

@@ -7,7 +7,7 @@ body:
       value: |
         已自动填入当前保存的模块信息，直接修改需要变更的字段后提交即可。
         未改动的字段保持原样；清空可选字段会移除对应信息（模块名称不能为空）。
-        「模块包」不替换请留空；替换时请上传新的 APK 或模块 zip，并保留生成的 github.com 链接。
+        「模块包」不替换请留空；替换时请上传新的 zip（APK 请先打成 zip，表单不收 .apk），并保留生成的 github.com 链接。
   - type: input
     id: module_key
     attributes:
@@ -100,7 +100,7 @@ body:
     id: package
     attributes:
       label: "模块包"
-      description: "如需替换模块包，请上传新的 APK 或模块 zip，并保留生成的 github.com 链接；不替换请留空"
-      placeholder: "将 APK 或模块 zip 拖到这里，或点击下方选择文件"
+      description: "如需替换模块包，请上传新的 zip（APK 请先打成 zip，表单不收 .apk），并保留生成的 github.com 链接；不替换请留空"
+      placeholder: "将 zip 拖到这里，或点击下方选择文件"
     validations:
       required: false

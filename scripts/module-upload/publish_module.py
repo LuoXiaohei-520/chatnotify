@@ -637,6 +637,33 @@ def resolve_resource_string(resources_dump: str, res_id: str) -> str:
     return value if isinstance(value, str) else ""
 
 
+def resolve_resource_values(resources_dump: str, res_id: str) -> list[str]:
+    lines = resources_dump.splitlines()
+    start = None
+    base_indent = 0
+    for index, line in enumerate(lines):
+        if re.match(r"^\s*resource\s+" + re.escape(res_id) + r"\b", line):
+            start = index
+            base_indent = len(line) - len(line.lstrip())
+            break
+    if start is None:
+        return []
+    values: list[str] = []
+    for line in lines[start + 1:]:
+        stripped = line.strip()
+        indent = len(line) - len(line.lstrip())
+        if stripped.startswith(("resource ", "type ")) and indent <= base_indent:
+            break
+        for token in re.findall(r'"(?:\\.|[^"\\])*"', stripped):
+            try:
+                value = json.loads(token)
+            except ValueError:
+                continue
+            if isinstance(value, str) and value:
+                values.append(value)
+    return values
+
+
 def _read_apk_info_file(apk_path: str) -> dict[str, Any]:
     badging = run_aapt2(["dump", "badging", apk_path])
     package = version_code = version_name = label = ""
@@ -717,9 +744,80 @@ def _read_apk_info_file(apk_path: str) -> dict[str, Any]:
         match = re.search(r':versionCode\([^)]*\)=(\d+)', tree)
         if match:
             version_code = match.group(1)
+    resources_dump: str | None = None
+
+    def dump_resources() -> str:
+        nonlocal resources_dump
+        if resources_dump is None:
+            resources_dump = run_aapt2(["dump", "resources", apk_path])
+        return resources_dump
+
+    xposed_description = ""
+    xposed_scope: list[str] = []
+    meta_blocks: list[dict[str, str]] = []
+    current_meta: dict[str, str] | None = None
+    for line in tree.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("E: "):
+            if stripped.startswith("E: meta-data"):
+                current_meta = {}
+                meta_blocks.append(current_meta)
+            else:
+                current_meta = None
+            continue
+        if current_meta is None:
+            continue
+        name_match = re.search(r':name\([^)]*\)="([^"]+)"', stripped)
+        if name_match:
+            current_meta["name"] = name_match.group(1)
+            continue
+        value_match = re.search(r':value\([^)]*\)=("(?:\\.|[^"\\])*"|[^\s]+)', stripped)
+        if value_match:
+            raw_value = value_match.group(1)
+            if raw_value.startswith("@"):
+                if re.fullmatch(r"@0x[0-9a-fA-F]+", raw_value):
+                    current_meta["resource"] = raw_value[1:]
+                continue
+            if raw_value.startswith('"'):
+                try:
+                    raw_value = json.loads(raw_value)
+                except ValueError:
+                    raw_value = raw_value.strip('"')
+            current_meta["value"] = raw_value
+            continue
+        res_match = re.search(r':resource\([^)]*\)=@?(0x[0-9a-fA-F]+)', stripped)
+        if res_match:
+            current_meta["resource"] = res_match.group(1)
+    for block in meta_blocks:
+        meta_name = block.get("name", "")
+        if meta_name == "xposeddescription":
+            value = block.get("value", "")
+            if value in ("", "false", "true"):
+                value = ""
+            if not value and block.get("resource"):
+                try:
+                    value = resolve_resource_string(dump_resources(), block["resource"])
+                except PublishError:
+                    value = ""
+            if value:
+                xposed_description = value
+        elif meta_name == "xposedscope":
+            if block.get("resource"):
+                try:
+                    xposed_scope.extend(resolve_resource_values(dump_resources(), block["resource"]))
+                except PublishError:
+                    pass
+            value = block.get("value", "")
+            if value and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+", value):
+                xposed_scope.append(value)
+    if not description and xposed_description:
+        description = xposed_description
+    for scope_pkg in xposed_scope:
+        if scope_pkg not in scope:
+            scope.append(scope_pkg)
     if desc_res_id:
         try:
-            resolved = resolve_resource_string(run_aapt2(["dump", "resources", apk_path]), desc_res_id)
+            resolved = resolve_resource_string(dump_resources(), desc_res_id)
         except PublishError:
             resolved = ""
         if resolved:
@@ -785,6 +883,26 @@ def detect_plugin_entries(dex: bytes) -> list[str]:
         return []
 
 
+def dex_has_class(dex: bytes, class_name: str) -> bool:
+    try:
+        if len(dex) < 112 or not dex.startswith(b"dex\n"):
+            return False
+        _, string_ids_off = struct.unpack_from("<II", dex, 56)
+        _, type_ids_off = struct.unpack_from("<II", dex, 64)
+        class_defs_size, class_defs_off = struct.unpack_from("<II", dex, 96)
+        target = "L" + class_name.replace(".", "/") + ";"
+        for index in range(class_defs_size):
+            offset = class_defs_off + 32 * index
+            if offset + 32 > len(dex):
+                break
+            class_idx = struct.unpack_from("<I", dex, offset)[0]
+            if dex_class_descriptor(dex, string_ids_off, type_ids_off, class_idx) == target:
+                return True
+        return False
+    except (struct.error, IndexError):
+        return False
+
+
 def choose_plugin_entry(entries: list[str]) -> str:
     candidates = [item for item in entries if "$" not in item] or entries
     if not candidates:
@@ -837,6 +955,13 @@ def apk_to_package(apk_bytes: bytes) -> tuple[dict[str, Any], bytes]:
                 if value and not value.startswith("#"):
                     xposed_entry = value
                     break
+        legacy_entry = ""
+        if "assets/xposed_init" in infos:
+            for line in archive.read("assets/xposed_init").decode("utf-8", "replace").splitlines():
+                value = line.strip()
+                if value and not value.startswith("#") and LEGACY_XPOSED_CLASS_RE.fullmatch(value):
+                    legacy_entry = value
+                    break
         xposed_scope: list[str] = []
         if "META-INF/xposed/scope.list" in infos:
             for line in archive.read("META-INF/xposed/scope.list").decode("utf-8", "replace").splitlines():
@@ -849,8 +974,13 @@ def apk_to_package(apk_bytes: bytes) -> tuple[dict[str, Any], bytes]:
     entry = str(base.get("entry") or "").strip()
     if not entry:
         entry = choose_plugin_entry(detect_plugin_entries(dex)) or xposed_entry
+    if not entry and legacy_entry:
+        if not dex_has_class(dex, legacy_entry):
+            raise PublishError(f"assets/xposed_init 指向的入口类不在 APK 里：{legacy_entry}")
+        dex = build_legacy_apk_dex(dex, legacy_entry)
+        entry = LEGACY_XPOSED_ENTRY
     if not entry:
-        raise PublishError("APK 里没有找到扩展模块入口：入口类需要实现 ChatNotifyPlugin")
+        raise PublishError("APK 里没有找到扩展模块入口：需要实现 ChatNotifyPlugin，或带 assets/xposed_init 的旧版 Xposed 模块")
     base_id = str(base.get("id") or "").strip()
     module_id = base_id or sanitize_module_id(package)
     name = str(base.get("name") or "").strip() or str(info.get("label") or "").strip() or package or module_id
@@ -1454,33 +1584,34 @@ public final class XposedHelpers {
         }
     }
 
-    public static Set<Object> findAndHookMethod(
+    public static XC_MethodHook.Unhook findAndHookMethod(
             String className, ClassLoader loader, String methodName, Object... parameterTypesAndCallback) {
         return findAndHookMethod(findClass(className, loader), methodName, parameterTypesAndCallback);
     }
 
-    public static Set<Object> findAndHookMethod(
+    public static XC_MethodHook.Unhook findAndHookMethod(
             Class<?> clazz, String methodName, Object... parameterTypesAndCallback) {
         XC_MethodHook callback = callback(parameterTypesAndCallback);
         Class<?>[] types = parameterTypes(parameterTypesAndCallback);
         Method method = findMethod(clazz, methodName, types);
         if (method == null) throw new NoSuchMethodError(clazz.getName() + "#" + methodName);
         CompatRuntime.hook(method, callback);
-        return Collections.emptySet();
+        return new XC_MethodHook.Unhook(method, callback);
     }
 
-    public static Set<Object> findAndHookConstructor(
+    public static XC_MethodHook.Unhook findAndHookConstructor(
             Class<?> clazz, Object... parameterTypesAndCallback) {
         XC_MethodHook callback = callback(parameterTypesAndCallback);
         Class<?>[] types = parameterTypes(parameterTypesAndCallback);
+        Constructor<?> constructor;
         try {
-            Constructor<?> constructor = clazz.getDeclaredConstructor(types);
+            constructor = clazz.getDeclaredConstructor(types);
             constructor.setAccessible(true);
             CompatRuntime.hook(constructor, callback);
         } catch (NoSuchMethodException error) {
             throw new NoSuchMethodError(clazz.getName() + ".<init>");
         }
-        return Collections.emptySet();
+        return new XC_MethodHook.Unhook(constructor, callback);
     }
 
     public static Method findMethodExact(
@@ -1934,6 +2065,80 @@ public final class XposedPluginAdapter implements ChatNotifyPlugin {
 '''
 
 
+LEGACY_XPOSED_ENTRY = "com.chatnotify.compat.XposedPluginAdapter"
+LEGACY_XPOSED_CLASS_RE = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+$")
+
+
+def compat_source_files(xposed_entry: str) -> dict[str, str]:
+    return {
+        "com/chatnotify/compat/CompatRuntime.java": COMPAT_RUNTIME_JAVA,
+        "com/chatnotify/compat/XposedPluginAdapter.java": XPOSED_ADAPTER_JAVA.replace("__HOOK_CLASS__", xposed_entry),
+        "de/robv/android/xposed/XC_MethodHook.java": XPOSED_HOOK_JAVA,
+        "de/robv/android/xposed/XC_MethodReplacement.java": XPOSED_REPLACEMENT_JAVA,
+        "de/robv/android/xposed/IXposedHookLoadPackage.java": XPOSED_ENTRY_JAVA,
+        "de/robv/android/xposed/callbacks/XC_LoadPackage.java": XPOSED_LOAD_JAVA,
+        "de/robv/android/xposed/XposedBridge.java": XPOSED_BRIDGE_JAVA,
+        "de/robv/android/xposed/XposedHelpers.java": XPOSED_HELPERS_JAVA,
+    }
+
+
+def build_legacy_apk_dex(original_dex: bytes, xposed_entry: str) -> bytes:
+    """把带 assets/xposed_init 的经典 Xposed APK 合并为带适配层的单 dex。"""
+    android_jar = find_android_jar()
+    javac = find_build_tool("javac", "适配旧版 Xposed APK")
+    d8 = find_build_tool("d8", "适配旧版 Xposed APK")
+    with tempfile.TemporaryDirectory(prefix="chatnotify-xposed-apk-") as temp:
+        root = Path(temp)
+        api_source = root / "api-source"
+        api_classes = root / "api-classes"
+        sources = root / "sources"
+        classes = root / "classes"
+        dex_dir = root / "dex"
+        for directory in (api_source, api_classes, sources, classes, dex_dir):
+            directory.mkdir()
+        api_files = []
+        for name, content in PLUGIN_API_SOURCES.items():
+            path = api_source / "com/liquidglass/chatnotify/plugin" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+            api_files.append(str(path))
+        run_build_command([
+            javac, "-encoding", "UTF-8", "-source", "8", "-target", "8",
+            "-bootclasspath", android_jar, "-classpath", android_jar,
+            "-d", str(api_classes), *api_files,
+        ], "编译宿主接口定义")
+        api_jar = root / "chatnotify-api.jar"
+        with zipfile.ZipFile(api_jar, "w") as jar:
+            for path in sorted(api_classes.rglob("*.class")):
+                jar.write(path, path.relative_to(api_classes).as_posix())
+        for relative, content in compat_source_files(xposed_entry).items():
+            path = sources / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        java_files = sorted(str(path) for path in sources.rglob("*.java"))
+        run_build_command([
+            javac, "-encoding", "UTF-8", "-source", "8", "-target", "8",
+            "-bootclasspath", android_jar, "-classpath", f"{android_jar}:{api_jar}",
+            "-d", str(classes), *java_files,
+        ], "编译旧版 Xposed 兼容层")
+        classes_jar = root / "compat.jar"
+        with zipfile.ZipFile(classes_jar, "w") as jar:
+            for path in sorted(classes.rglob("*.class")):
+                jar.write(path, path.relative_to(classes).as_posix())
+        original = root / "original.dex"
+        original.write_bytes(original_dex)
+        run_build_command([
+            d8, "--min-api", "29", "--lib", android_jar, "--lib", str(api_jar),
+            "--output", str(dex_dir), str(original), str(classes_jar),
+        ], "合并旧版 Xposed 兼容层")
+        dex_path = dex_dir / "classes.dex"
+        if not dex_path.is_file():
+            raise PublishError("旧版 Xposed 兼容层没有生成 classes.dex")
+        if any(path.name != "classes.dex" for path in dex_dir.glob("classes*.dex")):
+            raise PublishError("APK 合并兼容层后超过单 dex 上限（65536 方法）")
+        return dex_path.read_bytes()
+
+
 def is_build_source_path(name: str, suffix: str) -> bool:
     if not name.lower().endswith(suffix):
         return False
@@ -2081,17 +2286,7 @@ def build_source_package(raw_bytes: bytes) -> tuple[dict[str, Any], bytes]:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
         if not native_plugin:
-            compat_files = {
-                "com/chatnotify/compat/CompatRuntime.java": COMPAT_RUNTIME_JAVA,
-                "com/chatnotify/compat/XposedPluginAdapter.java": XPOSED_ADAPTER_JAVA.replace("__HOOK_CLASS__", xposed_entry),
-                "de/robv/android/xposed/XC_MethodHook.java": XPOSED_HOOK_JAVA,
-                "de/robv/android/xposed/XC_MethodReplacement.java": XPOSED_REPLACEMENT_JAVA,
-                "de/robv/android/xposed/IXposedHookLoadPackage.java": XPOSED_ENTRY_JAVA,
-                "de/robv/android/xposed/callbacks/XC_LoadPackage.java": XPOSED_LOAD_JAVA,
-                "de/robv/android/xposed/XposedBridge.java": XPOSED_BRIDGE_JAVA,
-                "de/robv/android/xposed/XposedHelpers.java": XPOSED_HELPERS_JAVA,
-            }
-            for relative, content in compat_files.items():
+            for relative, content in compat_source_files(xposed_entry).items():
                 path = sources / relative
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content, encoding="utf-8")
@@ -2857,7 +3052,7 @@ def main() -> int:
         else:
             urls = extract_attachment_urls(issue_body)
             if not urls:
-                raise PublishError("没有在「模块包」栏找到 GitHub 附件链接，请上传编译好的模块 APK 或 zip 后再提交")
+                raise PublishError("没有在「模块包」栏找到 GitHub 附件链接，请上传 zip（APK 请先打成 zip）后再提交")
             meta = None
             dex = b""
             last_error = "上传内容不是有效的 APK 或模块包"
