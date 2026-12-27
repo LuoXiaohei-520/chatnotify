@@ -29,7 +29,7 @@ body:
     attributes:
       label: "模块介绍"
       description: "会同步更新到模块列表和详情页简介"
-      value: "给常用 App 换上可调的液态玻璃底栏。"
+      value: "给常用 App 换上原版 LiquidTab v3 的液态玻璃底栏。"
     validations:
       required: false
   - type: input
@@ -83,6 +83,7 @@ body:
     attributes:
       label: "原始开源链接"
       description: "模块自身对应的原始开源仓库，用于展示并绑定自动更新；清空可移除"
+      value: "https://github.com/big-dictator/LiquidTab"
     validations:
       required: false
   - type: textarea
@@ -90,6 +91,7 @@ body:
     attributes:
       label: "开源项目声明"
       description: "模块内用到的其他开源项目，每行一条「名称 | 链接 | 备注」；清空可移除"
+      value: "LiquidTab | https://github.com/big-dictator/LiquidTab | 原版项目"
     validations:
       required: false
   - type: textarea
@@ -97,7 +99,7 @@ body:
     attributes:
       label: "更新日志"
       description: "每行一条，提交后自动编号；清空可移除"
-      value: "1. 从 LiquidTab 2.0 适配成扩展模块。\n2. 去掉系统界面、安卓系统作用域和小米系统适配。\n3. 内置运行库，修复安装后无法加载的问题。"
+      value: "1. 按最新原版 v3.0.2 补回完整功能与设置，包括 35 个应用、逐应用页面开关与快捷键、Glasmio 完整滑块。\n2. 去掉系统界面、安卓系统作用域和小米适配，兼容 vivo。"
     validations:
       required: false
   - type: textarea
