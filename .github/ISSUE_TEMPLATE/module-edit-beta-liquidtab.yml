@@ -99,7 +99,7 @@ body:
     attributes:
       label: "更新日志"
       description: "每行一条，提交后自动编号；清空可移除"
-      value: "1. 修复开启后第三方应用底栏和顶栏不显示的问题。"
+      value: "1. 修复第三方应用开启后底栏和顶栏不显示的问题。"
     validations:
       required: false
   - type: textarea
