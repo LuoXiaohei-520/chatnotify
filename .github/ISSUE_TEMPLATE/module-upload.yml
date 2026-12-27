@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        把模块包传到「模块包」：zip 直接传，APK 请先打成 zip（表单不收 .apk）。如果是开源项目，也可以只填「原始开源链接」。
+        把模块包传到「模块包」：zip 直接传；APK 把后缀改成 .zip 就能传，不用重新压缩。如果是开源项目，也可以只填「原始开源链接」。
         标题开头的「[模块上传]」不要改。
         提交后自动检查并发布到测试版；重复或不合格会被驳回。
         仅原上传者、原始开源仓库开发者、维护者或管理员可更新已有模块；每人每天最多上传 2 个。
@@ -13,8 +13,8 @@ body:
     id: package
     attributes:
       label: 模块包
-      description: 选填；源码 zip，或把 APK 打成 zip。填了原始开源链接可留空。
-      placeholder: 点这里上传 zip（APK 请先打成 zip），完成后保留链接。
+      description: 选填；源码 zip，或把 APK 改后缀为 .zip 直接传。填了原始开源链接可留空。
+      placeholder: 点这里上传 zip（APK 改后缀为 .zip 即可），完成后保留链接。
     validations:
       required: false
   - type: input
