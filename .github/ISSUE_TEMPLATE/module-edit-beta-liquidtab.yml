@@ -99,7 +99,7 @@ body:
     attributes:
       label: "更新日志"
       description: "每行一条，提交后自动编号；清空可移除"
-      value: "1. 页面开关支持长按上下拖动排序，调整顺序后第三方应用的底栏图标顺序同步变化。"
+      value: "1. 修复开启后第三方应用底栏和顶栏不显示的问题。"
     validations:
       required: false
   - type: textarea
