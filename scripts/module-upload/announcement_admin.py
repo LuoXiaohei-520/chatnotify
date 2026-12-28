@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+import html
 import json
 import os
 import re
@@ -47,7 +48,11 @@ PUBLISH_TITLE_RE = re.compile(r"^\[发布公告\]")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 TIME_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
-INLINE_IMAGE_RE = re.compile(r"^!\[[^\]]*\]\((https://[^\s)]+)\)$")
+IMAGE_TOKEN_RE = re.compile(
+    r"!\[[^\]]*\]\(\s*(https://[^\s)]+)(?:\s+\"[^\"]*\")?\s*\)"
+    r"|<img\b[^>]*\bsrc\s*=\s*[\"'](https://[^\"'\s]+)[\"'][^>]*>",
+    re.IGNORECASE,
+)
 CONFLICT_STATUS = (400, 404, 409, 412, 422)
 CATEGORIES = ("public", "scheduled", "festival")
 IMAGE_HOSTS = ("github.com", "gitee.com")
@@ -156,32 +161,47 @@ def parse_body_sections(body: str) -> dict[str, str]:
 
 def parse_inline_images(raw_content: str) -> tuple[str, list[dict[str, Any]]]:
     normalized = raw_content.replace("\r\n", "\n").replace("\r", "\n")
-    tokens: list[tuple[str, str]] = []
-    for raw_line in normalized.split("\n"):
-        line = raw_line.rstrip()
-        match = INLINE_IMAGE_RE.fullmatch(line.strip())
-        if match:
-            tokens.append(("image", match.group(1).strip()))
-        else:
-            tokens.append(("text", line))
-    while tokens and tokens[0][0] == "text" and not tokens[0][1].strip():
-        tokens.pop(0)
-    while tokens and tokens[-1][0] == "text" and not tokens[-1][1].strip():
-        tokens.pop()
+    raw_lines = normalized.split("\n")
+    while raw_lines and not raw_lines[0].strip():
+        raw_lines.pop(0)
+    while raw_lines and not raw_lines[-1].strip():
+        raw_lines.pop()
     text_lines: list[str] = []
     images: list[dict[str, Any]] = []
-    for kind, value in tokens:
-        if kind == "image":
-            if not valid_image_url(value):
-                raise AdminError("公告图片链接无效，仅支持 GitHub 或 Gitee 的 https 图片链接")
-            images.append({"url": value, "afterLine": len(text_lines)})
-        else:
-            text_lines.append(value)
+    for raw_line in raw_lines:
+        line = raw_line.rstrip()
+        matches = list(IMAGE_TOKEN_RE.finditer(line))
+        if not matches:
+            text_lines.append(line)
+            continue
+        urls: list[str] = []
+        for match in matches:
+            url = html.unescape((match.group(1) or match.group(2) or "").strip())
+            if not valid_image_url(url):
+                raise AdminError("公告图片无效，请在公告内容里用回形针上传图片（仅支持 GitHub 或 Gitee 图片）")
+            urls.append(url)
+        parts: list[str] = []
+        last = 0
+        for match in matches:
+            parts.append(line[last:match.start()])
+            last = match.end()
+        parts.append(line[last:])
+        remainder = "".join(parts).strip()
+        if remainder:
+            text_lines.append(remainder)
+        after_line = len(text_lines)
+        for url in urls:
+            images.append({"url": url, "afterLine": after_line})
     content = sanitize_content("\n".join(text_lines))
     if not content:
         raise AdminError("公告内容不能为空")
     if len(content) > MAX_CONTENT:
         raise AdminError(f"公告内容不能超过 {MAX_CONTENT} 字")
+    line_count = content.count("\n") + 1
+    images = [
+        {"url": item["url"], "afterLine": min(item["afterLine"], line_count)}
+        for item in images
+    ]
     return content, images
 
 

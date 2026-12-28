@@ -6,6 +6,7 @@ body:
     attributes:
       value: |
         填好后提交，仅管理员 @LuoXiaohei-520 可以发布。定时公告填日期和时间，公开公告不用填。
+        加图片：在「公告内容」里粘贴图片，或点输入框下方回形针上传；图片放在哪一行就显示在哪一行下面，最多 4 张，不用填图片链接。
   - type: dropdown
     id: category
     attributes:
@@ -19,7 +20,7 @@ body:
     id: content
     attributes:
       label: 公告内容
-      description: 最多 2000 字，支持换行；可在单独一行粘贴图片。
+      description: 最多 2000 字，支持换行；直接粘贴或点回形针上传图片，图片放在哪一行就插在哪一行下面。
       placeholder: 输入公告内容
     validations:
       required: true
@@ -35,9 +36,3 @@ body:
       label: 定时时间
       description: 仅定时公告填写，格式 20:00。
       placeholder: 20:00
-  - type: textarea
-    id: images
-    attributes:
-      label: 图片插入
-      description: 选填，每行一张：图片链接 | 插入行号（0 最上方，1 第 1 行下方），最多 4 张。仅支持 GitHub / Gitee 图片链接。
-      placeholder: https://github.com/user-attachments/assets/... | 1
