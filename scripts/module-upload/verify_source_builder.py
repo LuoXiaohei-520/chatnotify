@@ -419,7 +419,9 @@ def check_upload_identity_security() -> None:
     assert overridden["description"] == "表单新介绍" and overridden["author"] == "表单作者"
     assert overridden["authorLinks"][0]["url"] == "https://www.coolapk.com/u/1"
     assert "inherit_existing_module_meta" in (root / "scripts/module-upload/publish_module.py").read_text(encoding="utf-8")
-    assert "apply_existing_update_metadata" in (root / "scripts/module-upload/auto_publish_module.py").read_text(encoding="utf-8")
+    auto_publish_src = (root / "scripts/module-upload/auto_publish_module.py").read_text(encoding="utf-8")
+    assert "apply_existing_update_metadata" in auto_publish_src
+    assert "测试完成后转正式版" in auto_publish_src and "扩展模块 → 测试版" in auto_publish_src
     assert "sync_editable_from_index(meta, current)" in (root / "scripts/module-upload/edit_module.py").read_text(encoding="utf-8")
     temproot_template = (root / ".github/ISSUE_TEMPLATE/temproot-update.yml").read_text(encoding="utf-8")
     assert 'title: "[方案更新] "' in temproot_template and "label: 方案源码 / APK / 方案包" in temproot_template
