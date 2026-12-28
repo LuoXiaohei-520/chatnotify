@@ -234,15 +234,18 @@ def parse_explicit_images(raw_images: str, line_count: int) -> list[dict[str, An
 
 def parse_publish_body(body: str, now_ms: int) -> dict[str, Any]:
     sections = parse_body_sections(body)
-    category_text = sections.get("公告类型", "").strip()
+    if sections:
+        category_text = sections.get("公告类型", "").strip()
+        raw_content = sections.get("公告内容", "")
+    else:
+        category_text = ""
+        raw_content = body.strip()
     if category_text in ("", "公开公告", "公开"):
         category = "public"
     elif category_text in ("定时公告", "定时"):
         category = "scheduled"
     else:
         raise AdminError("公告类型无效")
-
-    raw_content = sections.get("公告内容", "")
     if raw_content.strip() == "_No response_":
         raw_content = ""
     content, images = parse_inline_images(raw_content)
