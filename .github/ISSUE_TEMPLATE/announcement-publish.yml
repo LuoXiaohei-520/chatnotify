@@ -7,6 +7,7 @@ body:
       value: |
         填好后提交，仅管理员 @LuoXiaohei-520 可以发布。定时公告填日期和时间，公开公告不用填。
         加图片：在「公告内容」里粘贴图片，或点输入框下方回形针上传；图片放在哪一行就显示在哪一行下面，最多 4 张，不用填图片链接。
+        置顶公告：在公告内容里写 -请置顶，发布后自动置顶并去掉这行指令。
   - type: dropdown
     id: category
     attributes:
@@ -20,7 +21,7 @@ body:
     id: content
     attributes:
       label: 公告内容
-      description: 最多 2000 字，支持换行；直接粘贴或点回形针上传图片，图片放在哪一行就插在哪一行下面。
+      description: 最多 2000 字，支持换行；写 -请置顶 可置顶公告；直接粘贴或点回形针上传图片，图片放在哪一行就插在哪一行下面。
       placeholder: 输入公告内容
     validations:
       required: true

@@ -44,7 +44,9 @@ KNOWN_SECTIONS = ("公告类型", "公告内容", "定时日期", "定时时间"
 SECTION_RE = re.compile(r"(?m)^###[ \t]*(" + "|".join(KNOWN_SECTIONS) + r")[ \t]*$")
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{7,47}$")
 DELETE_TITLE_RE = re.compile(r"^\[删除公告\]\s+([a-z0-9][a-z0-9_-]{7,47})\s*$")
+UNPIN_TITLE_RE = re.compile(r"^\[取消置顶\]\s+([a-z0-9][a-z0-9_-]{7,47})\s*$")
 PUBLISH_TITLE_RE = re.compile(r"^\[发布公告\]")
+PIN_COMMAND = "-请置顶"
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 TIME_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
@@ -232,6 +234,21 @@ def parse_explicit_images(raw_images: str, line_count: int) -> list[dict[str, An
     return images
 
 
+def extract_pin_command(raw_content: str) -> tuple[str, bool]:
+    normalized = raw_content.replace("\r\n", "\n").replace("\r", "\n")
+    if PIN_COMMAND not in normalized:
+        return normalized, False
+    kept: list[str] = []
+    for raw_line in normalized.split("\n"):
+        if PIN_COMMAND not in raw_line:
+            kept.append(raw_line)
+            continue
+        line = re.sub(r"[ \t]{2,}", " ", raw_line.replace(PIN_COMMAND, "")).rstrip()
+        if line.strip():
+            kept.append(line)
+    return "\n".join(kept), True
+
+
 def parse_publish_body(body: str, now_ms: int) -> dict[str, Any]:
     sections = parse_body_sections(body)
     if sections:
@@ -248,6 +265,7 @@ def parse_publish_body(body: str, now_ms: int) -> dict[str, Any]:
         raise AdminError("公告类型无效")
     if raw_content.strip() == "_No response_":
         raw_content = ""
+    raw_content, pinned = extract_pin_command(raw_content)
     content, images = parse_inline_images(raw_content)
     line_count = content.count("\n") + 1
     images.extend(parse_explicit_images(sections.get("图片插入", ""), line_count))
@@ -278,6 +296,7 @@ def parse_publish_body(body: str, now_ms: int) -> dict[str, Any]:
         "category": category,
         "published_at": publish_at,
         "images": images,
+        "pinned": pinned,
     }
 
 
@@ -320,6 +339,9 @@ def validate_entry(item: Any) -> dict[str, Any]:
     if not isinstance(category, str) or category not in CATEGORIES:
         raise AdminError("线上公告索引存在无效分类")
     images = validate_images(item.get("images"))
+    pinned = item.get("pinned")
+    if pinned is not None and not isinstance(pinned, bool):
+        raise AdminError("线上公告索引存在无效置顶标记")
     issue_number = item.get("issueNumber")
     if issue_number is not None and (isinstance(issue_number, bool) or not isinstance(issue_number, int) or issue_number <= 0):
         raise AdminError("线上公告索引存在无效来源编号")
@@ -332,6 +354,8 @@ def validate_entry(item: Any) -> dict[str, Any]:
     }
     if images:
         clean["images"] = images
+    if pinned:
+        clean["pinned"] = True
     if issue_number is not None:
         clean["issueNumber"] = issue_number
     return clean
@@ -416,6 +440,7 @@ def apply_publish(
     content = payload["content"]
     category = payload["category"]
     images = payload["images"]
+    pinned = payload["pinned"]
     published_at = payload["published_at"] if category == "scheduled" else now_ms
     announcements = store["announcements"]
     pending = store["pending"]
@@ -435,6 +460,10 @@ def apply_publish(
             existing["images"] = images
         else:
             existing.pop("images", None)
+        if pinned:
+            existing["pinned"] = True
+        else:
+            existing.pop("pinned", None)
         target_list.append(existing)
         normalize_store(store)
         return ident, False, published_at
@@ -451,9 +480,22 @@ def apply_publish(
     }
     if images:
         entry["images"] = images
+    if pinned:
+        entry["pinned"] = True
     target_list.append(entry)
     normalize_store(store)
     return ident, True, published_at
+
+
+def apply_unpin(store: dict[str, Any], ident: str) -> bool:
+    for key in ("announcements", "pending"):
+        for item in store[key]:
+            if item.get("id") == ident:
+                if not item.get("pinned"):
+                    raise AdminError("公告未置顶")
+                item.pop("pinned", None)
+                return True
+    raise AdminError("公告不存在或已删除")
 
 
 def apply_delete(store: dict[str, Any], ident: str) -> bool:
@@ -755,17 +797,20 @@ def run() -> int:
         return 1
     if PUBLISH_TITLE_RE.match(ISSUE_TITLE):
         mode = "publish"
-    else:
-        match = DELETE_TITLE_RE.fullmatch(ISSUE_TITLE)
-        if not match:
-            comment("标题格式无效，未执行任何操作。")
-            return 1
+        target_id = ""
+    elif DELETE_TITLE_RE.fullmatch(ISSUE_TITLE):
         mode = "delete"
-        delete_id = match.group(1)
+        target_id = DELETE_TITLE_RE.fullmatch(ISSUE_TITLE).group(1)
+    elif UNPIN_TITLE_RE.fullmatch(ISSUE_TITLE):
+        mode = "unpin"
+        target_id = UNPIN_TITLE_RE.fullmatch(ISSUE_TITLE).group(1)
+    else:
+        comment("标题格式无效，未执行任何操作。")
+        return 1
 
     if not is_admin():
         add_label("验证失败")
-        comment("验证失败：仅管理员 @LuoXiaohei-520 可以发布或删除公告。")
+        comment("验证失败：仅管理员 @LuoXiaohei-520 可以管理公告。")
         close_issue("not_planned")
         return 0
 
@@ -779,20 +824,30 @@ def run() -> int:
                 return apply_publish(store, payload, issue_number, now_ms)
 
             ident, created, publish_at = mutate_store(publish)
+            pin_note = "（已置顶）" if payload["pinned"] else ""
             if payload["category"] == "scheduled":
-                comment(f"定时发布成功：公告编号 `{ident}`，将于 {format_cst(publish_at)} 发布。")
+                comment(f"定时发布成功{pin_note}：公告编号 `{ident}`，将于 {format_cst(publish_at)} 发布。")
             else:
-                comment(f"{'发布' if created else '更新'}成功：公告编号 `{ident}`。")
+                comment(f"{'发布' if created else '更新'}成功{pin_note}：公告编号 `{ident}`。")
             close_issue("completed")
             return 0
 
-        def delete(store: dict[str, Any]) -> bool:
-            if not apply_delete(store, delete_id):
-                raise AdminError("公告不存在或已删除")
-            return True
+        if mode == "delete":
+            def delete(store: dict[str, Any]) -> bool:
+                if not apply_delete(store, target_id):
+                    raise AdminError("公告不存在或已删除")
+                return True
 
-        mutate_store(delete)
-        comment(f"删除成功：公告编号 `{delete_id}`。")
+            mutate_store(delete)
+            comment(f"删除成功：公告编号 `{target_id}`。")
+            close_issue("completed")
+            return 0
+
+        def unpin(store: dict[str, Any]) -> bool:
+            return apply_unpin(store, target_id)
+
+        mutate_store(unpin)
+        comment(f"取消置顶成功：公告编号 `{target_id}`。")
         close_issue("completed")
         return 0
     except AdminError as exc:
