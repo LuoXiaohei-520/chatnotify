@@ -99,7 +99,7 @@ body:
     attributes:
       label: "更新日志"
       description: "每行一条，提交后自动编号；清空可移除"
-      value: "1. 修复第三方应用开启后底栏和顶栏不显示的问题。"
+      value: "1. 修复总开关关闭后进入作用域应用会卡死的问题。\n2. 修复重新打开总开关后液态底栏和顶栏不能立即恢复的问题。\n3. 修复应用列表单个开关关闭后不能立即停用的问题。"
     validations:
       required: false
   - type: textarea
