@@ -137,3 +137,10 @@
 - 现象/根因：模块更新和临时 Root 方案更新只校验 `uploaderId` 与显式 `maintainers[].id`，已绑定 `upstreamUrl` 的原始开源模块作者（如上游 GitHub 仓库所有者）以及临时 Root 方案 `openSource` 中原始漏洞仓库开发者无法提交更新，甚至会被「无权更新」驳回；开源仓库所有者登录名若直接按文本比较还可能受改名/重名影响。
 - 修复：模块与方案索引新增不可变 `developers[].id/login` 身份，分别从线上已有条目的 `upstreamUrl`、`openSource` GitHub 仓库所有者解析并持久化；模块更新、方案更新、模块转正都按上传者/维护者/原始开发者/管理员的数字 ID 集合鉴权，开发者提交更新仍保留原上传者与维护者身份，不允许表单或模块包自填 `developers`，查重豁免仍只认原上传者与显式维护者；App「云端上传更新管理」同步读取 `developers` 与上游/开源链接中的 GitHub 用户名用于展示筛选（仅展示，不作为鉴权边界）。
 - 回归门禁：`verify_source_builder.py` 与本地对抗测试覆盖开发者 ID 放行、普通陌生账号拒绝、管理员放行、严格版本门禁对开发者同样生效、跨通道合并 `developers`、表单自填 `developers` 被清除；方案侧覆盖 `openSource` 解析开发者、旧方案无 `developers` 时回退解析、更新保留原上传者与开发者；发布后回读线上 `modules.json` / `schemes.json` 确认旧条目已补齐 `developers`。
+
+## 20. LiquidTab 3.0.8 热切换是半成品：关闭后卡死、重开不恢复、单应用开关不生效
+
+- 现象：关闭扩展模块总开关后，进入仍在后台运行的作用域第三方应用（高德、B站等）会卡死，需要重启该应用才能恢复；重新打开总开关后不能立即恢复液态底栏和顶栏；「应用」列表里关闭单个应用开关后仍需重启应用才能停用。
+- 根因：停用时窗口 visibility/preDraw 监听返回 `false`，取消整窗绘制遍历；部分适配器缺少 `onHostDeactivated`/原生底栏顶栏模糊边距还原与原生视图快照；多处运行时门控仍读启动缓存而非实时配置；配置变化没有推送到已安装适配器、没有重建已卸载的顶栏/底栏；单应用开关没有贯通到各钩子的停用与原生界面还原。
+- 修复：停用监听改为返回 `true` 并跳过本模块绘制；`GlassHostLayout` 原地复制关闭配置、通知 `appNavigationState.onHostDeactivated` 并隐藏宿主；`GlassInstaller` 保留原生视图快照并支持停用后恢复、重新挂载与重建；为高德、B站、菜鸟、抖音、京东、美团、拼多多、淘宝、微博、Reddit、微信、贴吧、QQ音乐、网易云等适配器补齐停用清理/原生界面还原；运行时门控统一读实时 enabled，配置变化推送给适配器并在 `onPostResume` 刷新，单应用开关走 `host_enabled && app_<key>_enabled`。LiquidTab 升级为 3.0.9（309）发布测试版并回读线上校验。
+- 回归门禁：涉及热切换的模块必须静态检查停用监听无 `return false`、eager/live 开关读取、适配器有 `onHostDeactivated`/恢复与重建路径；发布前覆盖“总开关关闭后后台应用切回不卡死、重开立即恢复底栏顶栏、单应用开关关闭立即生效”三项并说明是否真机验证；`verify_source_builder.py` 必须断言 AGENTS/copilot 指令/FIX_LESSONS/README 保留本规则；禁止用杀进程/重启作用域应用冒充热切换，禁止只改元数据或仅凭离线编译通过就发布。
