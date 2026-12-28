@@ -69,7 +69,7 @@
 
 ## 10. 上传/修改的安全检测与驳回清理
 
-- 上传和替换模块包时必须同时执行 VirusTotal 检测与本地静态检测；本地检测除危险 API 外，还必须覆盖 Root 提权与宿主 root 桥接（`su -c/s`、`/system/bin/su` 等 root 路径、`su` + `-c` 参数组合、`FanBridgeService`、`com.liquidglass.chatnotify.FanBridge`、`modules_refresh/launch/manager`、宿主内部接口（`MainActivity`/`ConfigProvider`/`PluginStore`/`NativeGuard`/`RuntimeGate`/`UpdateChecker`/`HookEntry`/`ScopeStatus`/`DebugLogExport`/`ScopeGuard`/`SafeNet`/`ModuleSecurityScanner` 等 `com.liquidglass.chatnotify.*` 非公开插件 API 类）与宿主 Root 桥接函数（`probeRoot`/`runRootCapture`/`runRootCaptureCode`/`runRootCommand`/`runWithRoot`/`killScopeProcess`/`killScopes`）；仅允许官方模块 `originmodifier` 合法调用 ConfigProvider root 代理，`fan_rpm_cache` 是共享设置键不单独按桥接拦截）、格机/破坏性代码或脚本（`rm -rf` 绝对路径/变量路径、`mkfs`（含 `mkfs.ext4`）、`dd` 写入设备/分区或 `dd if=/dev/zero/random/urandom`、`chattr +i` 锁定文件、`chmod -R` 使用 `000`/`111` 等纯 `0/1` 权限递归作用于 `/data`、`/system`、根目录等关键路径、`>`/`>>`/`>|` 等重定向写入设备或系统分区（含根目录 `/`、`/dev/*`，以及 `/dev/block`、`/dev/mapper`、`/dev/sd*`、`/dev/mmcblk*`、`/system`、`/vendor`、`/boot`、`/data/system`、`/proc/sysrq-trigger`）、`fastboot -w/erase/format`、`wipe data/userdata`、`--wipe_data`、`reboot recovery/bootloader`、`format /data` 等）和敏感权限（短信、通话记录、联系人、相机、录音、定位、手机状态、无障碍、设备管理器、通知使用权、所有文件、安装/卸载应用、悬浮窗、查询所有应用、安全设置等；普通 `INTERNET` 不算敏感权限）。
+- 上传和替换模块包时必须同时执行 VirusTotal 检测与本地静态检测；本地静态检测除危险 API 外，还必须覆盖 Root 提权与宿主 root 桥接（`su -c/s`、`/system/bin/su` 等 root 路径、`su` + `-c` 参数组合、`FanBridgeService`、`com.liquidglass.chatnotify.FanBridge`、`modules_refresh/launch/manager`、宿主内部接口（`MainActivity`/`ConfigProvider`/`PluginStore`/`NativeGuard`/`RuntimeGate`/`UpdateChecker`/`HookEntry`/`ScopeStatus`/`DebugLogExport`/`ScopeGuard`/`SafeNet`/`ModuleSecurityScanner` 等 `com.liquidglass.chatnotify.*` 非公开插件 API 类）与宿主 Root 桥接函数（`probeRoot`/`runRootCapture`/`runRootCaptureCode`/`runRootCommand`/`runWithRoot`/`killScopeProcess`/`killScopes`）；仅允许官方模块 `originmodifier` 合法调用 ConfigProvider root 代理，`fan_rpm_cache` 是共享设置键不单独按桥接拦截）、格机/破坏性代码或脚本（`rm -rf` 绝对路径/变量路径、`mkfs`（含 `mkfs.ext4`）、`dd` 写入设备/分区或 `dd if=/dev/zero/random/urandom`、`chattr +i` 锁定文件、`chmod -R` 使用 `000`/`111` 等纯 `0/1` 权限递归作用于 `/data`、`/system`、根目录等关键路径、`>`/`>>`/`>|` 等重定向写入设备或系统分区（含根目录 `/`、`/dev/*`，以及 `/dev/block`、`/dev/mapper`、`/dev/sd*`、`/dev/mmcblk*`、`/system`、`/vendor`、`/boot`、`/data/system`、`/proc/sysrq-trigger`）、`fastboot -w/erase/format`、`wipe data/userdata`、`--wipe_data`、`reboot recovery/bootloader`、`format /data` 等）和敏感权限（短信、通话记录、联系人、相机、录音、定位、手机状态、无障碍、设备管理器、通知使用权、所有文件、安装/卸载应用、悬浮窗、查询所有应用、安全设置等；普通 `INTERNET` 不算敏感权限）。
 - 本地静态检测命中 Root 提权与宿主 root 桥接、格机/破坏性脚本或敏感权限时，与 VirusTotal 发现风险一样走 `ModuleRejected` 自动驳回：评论写明驳回原因，标记「已驳回」，关闭为 `not_planned`，不得只作为普通失败处理。
 - 驳回清理前必须先读取对应仓库实时索引：若同编号模块已存在（包括更新被驳回、维护者提交坏包、恶意冒用已有编号），必须完整保留原模块条目与全部文件，只驳回本次提交；严禁调用清理删除已有模块。只有确认索引中不存在该编号时，才可调用 `module_files.cleanup_module` 清理本次上传可能留下的孤儿文件（`modules/<id>.zip`、`source/<id>/`、`images/<id>-*`、`adapters-src/<id>.zip`），且 `remove_index=False`；清理必须严格按模块编号精确匹配，禁止误删其他模块或公共文件。
 - 上传扫描必须同时扫描原始上传包和最终规范包：源码 zip 里的 `.sh/.py/.js` 等脚本也要纳入检测，不能只扫描最终只含 `module.json` + `classes.dex` 的包。
@@ -126,3 +126,12 @@
 - App 端用户名筛选仅用于展示，不持有 GitHub token，也不作为权限边界；云端必须按 GitHub 不可变数字 ID 校验操作者是否为管理员、原上传者（`uploaderId`）、显式维护者（`maintainers[].id`）或原始开源模块开发者（`developers[].id`），并跨正式版与测试版合并身份后统一鉴权，禁止因某一通道缺少 `uploaderId` 误拒原上传者或丢失维护者/开发者身份。
 - `[模块更新]` 必须校验上传包 `id` 与标题目标一致、目标模块存在、`versionCode` 严格高于正式版和测试版当前版本（管理员同样不得降级或同版本覆盖），并执行原有 VirusTotal 与本地安全检测；`[方案更新]` 必须校验方案标识一致、目标存在、`versionCode` 严格高于当前版本且禁止自动 `old+1`，并执行原有方案校验与安全检测。任何驳回都不得删除或改动原目标模块/方案。
 - 回归门禁：`verify_source_builder.py` 必须断言更新标题解析、两个更新模板与 workflow 的 `[模块更新]`/`[方案更新]` 支持、`ISSUE_TITLE` 传递、严格版本提示及驳回保留已有模块逻辑；发布后用真实更新表单验证高版本可发布、同版本/低版本/无权限/编号不一致均被驳回且线上旧版本保持完整。
+
+## 18. 热切换必须完整原地生效，不能交半成品
+
+- 声明 `hotToggle: true` 的扩展模块，总开关、模块内单应用开关以及各设置开关都必须原地热停用、热恢复；禁止靠杀进程或重启作用域第三方应用冒充“立即生效”，也不得只做完其中一类开关就发布。
+- 总开关关闭时，后台运行的作用域第三方应用切回前台不得卡死：窗口 visibility/preDraw 监听器在模块停用时必须返回 `true` 跳过本模块绘制，禁止返回 `false` 取消整窗绘制遍历。
+- 热恢复必须读取实时配置（广播/轮询/`onPostResume` 刷新并推送给适配器），运行时钩子不得读启动缓存后一直等重启；关闭时还原原生底栏/顶栏/模糊/insets/padding/背景/elevation/alpha，保留原生视图快照，重新打开时重建或挂回液态视图。
+- 单应用开关关闭必须立刻还原该应用原生界面并停用对应钩子，不得要求重启应用才生效；每个适配器都要核对停用清理、原生视图快照与重新启用路径。
+- 回归门禁：涉及热切换的模块必须静态检查停用监听器无 `return false`、门控为实时读取、适配器有 `onHostDeactivated`/恢复路径与重建入口；离线编译通过不算验证，发布前必须覆盖“总开关关闭后进后台应用不卡死、重开立即恢复、单应用开关立即生效”三项，未真机验证要在交付说明中明确标注。
+- 已发生事故：LiquidTab 3.0.8 关闭总开关后进入后台高德/B站等应用卡死，重开总开关不恢复液态底栏和顶栏，应用列表单开关关闭后仍需重启应用；3.0.9 才补齐原地停用/热恢复。
