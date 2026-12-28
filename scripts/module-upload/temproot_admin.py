@@ -19,6 +19,8 @@ from urllib.parse import urlparse
 
 import requests
 
+import release_signing
+
 OWNER_LOGIN = "LuoXiaohei-520"
 OWNER_ID = "364814996"
 GITEE_REPO = os.environ.get("GITEE_TEMPROOT_REPO", "LuoXiaohei520/chatnotify-temproot-repo").strip()
@@ -206,11 +208,20 @@ def read_index(tmp: str) -> dict[str, Any]:
         raise AdminError(f"schemes.json 解析失败：{exc}") from exc
     if not isinstance(index, dict) or not isinstance(index.get("schemes"), list):
         raise AdminError("schemes.json 结构无效")
+    if not release_signing.verify_index(index):
+        raise AdminError("schemes.json 签名校验失败，已拒绝读写")
+    for item in index["schemes"]:
+        if not isinstance(item, dict) or not release_signing.verify_scheme_entry(item):
+            raise AdminError("schemes.json 中存在未通过签名校验的方案条目")
     return index
 
 
 def write_index(tmp: str, index: dict[str, Any]) -> None:
     index["updatedAt"] = time.strftime("%Y-%m-%d", time.gmtime(time.time() + 8 * 3600))
+    for item in index.get("schemes", []):
+        if isinstance(item, dict):
+            release_signing.sign_scheme_entry(item)
+    release_signing.sign_index(index)
     (Path(tmp) / "schemes.json").write_text(json.dumps(index, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
@@ -485,7 +496,12 @@ def do_edit(scheme_id: str, token: str) -> str:
         for _ in range(8):
             online = fetch_raw_index()
             found = find_scheme(online or {}, scheme_id)
-            if found is not None and all(found.get(key) == entry.get(key) for key in set(entry) | set(found)):
+            if (
+                found is not None
+                and release_signing.verify_index(online or {})
+                and release_signing.verify_scheme_entry(found)
+                and all(found.get(key) == entry.get(key) for key in set(entry) | set(found))
+            ):
                 verified = True
                 break
             time.sleep(2)
@@ -610,6 +626,8 @@ def do_downgrade(scheme_id: str, token: str) -> str:
             found = find_scheme(online or {}, scheme_id)
             if (
                 found is not None
+                and release_signing.verify_index(online or {})
+                and release_signing.verify_scheme_entry(found)
                 and found.get("versionCode") == code
                 and str(found.get("payloadSha256") or "").lower() == str(restored.get("payloadSha256") or "").lower()
             ):
@@ -692,7 +710,7 @@ def do_unlist(scheme_id: str, token: str) -> str:
         verified = False
         for _ in range(8):
             online = fetch_raw_index()
-            if online is not None and find_scheme(online, scheme_id) is None:
+            if online is not None and release_signing.verify_index(online) and find_scheme(online, scheme_id) is None:
                 verified = True
                 break
             time.sleep(2)

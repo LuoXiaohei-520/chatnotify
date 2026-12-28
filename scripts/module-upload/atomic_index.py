@@ -10,6 +10,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
+import release_signing
 import version_history
 
 
@@ -29,6 +30,8 @@ def read_live_index(pub: Any) -> tuple[dict[str, Any], str]:
         raise pub.PublishError("模块仓库索引不是有效 JSON") from exc
     if not isinstance(index, dict) or not isinstance(index.get("modules"), list):
         raise pub.PublishError("模块仓库索引结构无效")
+    if not release_signing.verify_index(index):
+        raise pub.PublishError("模块仓库索引签名校验失败，已拒绝写入")
     return index, str(sha)
 
 
@@ -45,6 +48,7 @@ def mutate_live_index(pub: Any, message: str, mutate: Callable[[dict[str, Any]],
         if mutate(index) is False:
             return
         index["updatedAt"] = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+        release_signing.sign_index(index)
         payload = {
             "content": base64.b64encode(
                 (json.dumps(index, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
@@ -88,6 +92,8 @@ def replace_module_entry(
             modules[modules.index(existing)] = entry
         else:
             modules.append(entry)
+        if not release_signing.verify_module_entry(entry):
+            raise pub.PublishError("待写入的模块条目缺少有效包签名")
         return True
 
     mutate_live_index(pub, message, mutate)
@@ -135,6 +141,7 @@ def publish_admin_downgrade(
     entry["updateLog"] = normalized_log
     entry["size"] = len(canonical)
     entry["md5"] = file_md5
+    entry = release_signing.sign_module_entry(entry, canonical)
     entry["downloadUrl"] = f"{pub.DOWNLOAD_BASE}/{module_id}.zip"
     message = f"管理员降级扩展模块 {module_id} {version} ({version_code})"
     pub.put_file(

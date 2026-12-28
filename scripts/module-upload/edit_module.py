@@ -19,6 +19,7 @@ import requests
 import atomic_index as atomic
 import open_source
 import publish_module as pub
+import release_signing
 import sync_review_index as scan
 import unlist_module as github
 
@@ -323,8 +324,13 @@ def main() -> int:
             raise pub.PublishError(f"{CHANNEL_NAMES[channel]}仓库中没有模块 {module_id}")
         old_zip = fetch_repo_file(module_id)
         expected_md5 = str(current.get("md5") or "").strip().lower()
+        expected_sha256 = str(current.get("sha256") or "").strip().lower()
         if expected_md5 and hashlib.md5(old_zip).hexdigest() != expected_md5:
             raise pub.PublishError("线上模块包摘要与索引不一致，请稍后重试")
+        if expected_sha256 and hashlib.sha256(old_zip).hexdigest() != expected_sha256:
+            raise pub.PublishError("线上模块包 SHA-256 与索引不一致，请稍后重试")
+        if not release_signing.verify_module_entry(current):
+            raise pub.PublishError("线上模块包签名校验失败，已拒绝修改")
         meta, dex = pub.load_package(old_zip)
         if meta.get("id") != module_id:
             raise pub.PublishError("模块包内的 id 与修改目标不一致")
@@ -411,6 +417,7 @@ def main() -> int:
         )
         entry["size"] = len(canonical)
         entry["md5"] = hashlib.md5(canonical).hexdigest()
+        entry = release_signing.sign_module_entry(entry, canonical)
         entry["downloadUrl"] = f"{pub.DOWNLOAD_BASE}/{module_id}.zip"
         atomic.replace_module_entry(pub, module_id, entry, message)
         pub.verify_online(module_id, int(meta["versionCode"]), canonical)

@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "module-upload"))
 import atomic_index as atomic  # noqa: E402
 import publish_module as pub  # noqa: E402
+import release_signing  # noqa: E402
 
 STABLE_REPO = os.environ.get("PROMOTE_TARGET_REPO", "LuoXiaohei520/chatnotify-modules")
 STABLE_BRANCH = os.environ.get("PROMOTE_TARGET_BRANCH", "master")
@@ -86,6 +87,8 @@ def fetch_index(raw_base: str, label: str) -> dict[str, dict[str, Any]]:
     modules = data.get("modules") if isinstance(data, dict) else None
     if not isinstance(modules, list):
         raise RuntimeError(f"{label}模块索引格式无效")
+    if not release_signing.verify_index(data):
+        raise RuntimeError(f"{label}模块索引签名校验失败")
     return {
         str(item.get("id")): item
         for item in modules

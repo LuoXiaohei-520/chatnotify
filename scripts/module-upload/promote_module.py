@@ -14,6 +14,7 @@ import requests
 
 import atomic_index as atomic
 import publish_module as pub
+import release_signing
 import unlist_module as cleanup
 
 OWNER_LOGIN = pub.OWNER_LOGIN
@@ -53,9 +54,13 @@ def fetch_beta_entry(module_id: str) -> dict[str, Any]:
     modules = index.get("modules") if isinstance(index, dict) else None
     if not isinstance(modules, list):
         raise pub.PublishError("测试版模块索引结构无效")
+    if not release_signing.verify_index(index):
+        raise pub.PublishError("测试版模块索引签名校验失败，已拒绝转正")
     entry = next((item for item in modules if isinstance(item, dict) and item.get("id") == module_id), None)
     if entry is None:
         raise pub.PublishError(f"测试版仓库中没有模块 {module_id}")
+    if not release_signing.verify_module_entry(entry):
+        raise pub.PublishError("测试版模块索引条目签名校验失败，已拒绝转正")
     return entry
 
 
@@ -69,8 +74,11 @@ def download_beta_package(module_id: str, entry: dict[str, Any]) -> bytes:
     if response.status_code != 200:
         raise pub.PublishError(f"下载测试版模块包失败（HTTP {response.status_code}）")
     expected_md5 = str(entry.get("md5") or "").strip().lower()
+    expected_sha256 = str(entry.get("sha256") or "").strip().lower()
     if expected_md5 and hashlib.md5(response.content).hexdigest() != expected_md5:
         raise pub.PublishError("测试版模块包 MD5 校验失败，可能仍在同步中，请稍后重试")
+    if hashlib.sha256(response.content).hexdigest() != expected_sha256:
+        raise pub.PublishError("测试版模块包 SHA-256 校验失败，可能仍在同步中，请稍后重试")
     return response.content
 
 

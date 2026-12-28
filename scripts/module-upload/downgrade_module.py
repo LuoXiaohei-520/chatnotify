@@ -14,6 +14,7 @@ from urllib.parse import quote
 
 import atomic_index as atomic
 import publish_module as pub
+import release_signing
 import unlist_module as github
 
 TITLE_RE = re.compile(r"^\[模块降级\]\s*(stable|beta):([A-Za-z0-9_-]{1,48})\s*$")
@@ -155,6 +156,7 @@ def find_downgrade_target(
                 restored[key] = current[key]
         restored["size"] = len(raw)
         restored["md5"] = hashlib.md5(raw).hexdigest()
+        restored = release_signing.sign_module_entry(restored, raw)
         restored["downloadUrl"] = f"{pub.DOWNLOAD_BASE}/{module_id}.zip"
         return code, restored, raw, meta, dex, sha
     if target_code is not None:

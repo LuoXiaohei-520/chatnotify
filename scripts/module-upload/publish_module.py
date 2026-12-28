@@ -24,6 +24,8 @@ from urllib.parse import quote, unquote, urljoin, urlparse
 
 import requests
 
+import release_signing
+
 GITEE_API = os.environ.get("GITEE_API", "https://gitee.com/api/v5").rstrip("/")
 GITEE_REPO = os.environ.get("GITEE_REPO", "LuoXiaohei520/chatnotify-modules-beta")
 GITEE_BRANCH = os.environ.get("GITEE_BRANCH", "master")
@@ -2549,6 +2551,8 @@ def fetch_index() -> dict[str, Any]:
         raise PublishError("线上模块索引不是有效 JSON") from exc
     if not isinstance(index, dict) or not isinstance(index.get("modules"), list):
         raise PublishError("线上模块索引结构无效")
+    if not release_signing.verify_index(index):
+        raise PublishError("线上模块索引签名校验失败，已拒绝继续发布")
     return index
 
 
@@ -2621,15 +2625,28 @@ def verify_online(module_id: str, version_code: int, zip_bytes: bytes) -> None:
                 timeout=45,
             )
             if index_response.status_code == 200:
-                items = index_response.json().get("modules", [])
-                found = next((item for item in items if item.get("id") == module_id), None)
-                if found and found.get("versionCode") == version_code and found.get("md5") == expected_md5:
+                online_index = index_response.json()
+                items = online_index.get("modules", []) if isinstance(online_index, dict) else []
+                found = next((item for item in items if isinstance(item, dict) and item.get("id") == module_id), None)
+                expected_sha256 = hashlib.sha256(zip_bytes).hexdigest()
+                if (
+                    release_signing.verify_index(online_index)
+                    and found
+                    and found.get("versionCode") == version_code
+                    and found.get("md5") == expected_md5
+                    and found.get("sha256") == expected_sha256
+                    and release_signing.verify_module_entry(found)
+                ):
                     zip_response = requests.get(
                         f"{DOWNLOAD_BASE}/{module_id}.zip",
                         params={"t": int(time.time() * 1000) + attempt},
                         timeout=60,
                     )
-                    if zip_response.status_code == 200 and hashlib.md5(zip_response.content).hexdigest() == expected_md5:
+                    if (
+                        zip_response.status_code == 200
+                        and hashlib.md5(zip_response.content).hexdigest() == expected_md5
+                        and hashlib.sha256(zip_response.content).hexdigest() == expected_sha256
+                    ):
                         return
                     last_error = f"模块包回读校验失败（HTTP {zip_response.status_code}）"
                 else:
@@ -2675,6 +2692,7 @@ def publish(meta: dict[str, Any], dex: bytes, changelog: str) -> dict[str, Any]:
     entry["updateLog"] = normalized_log
     entry["size"] = len(canonical)
     entry["md5"] = file_md5
+    entry = release_signing.sign_module_entry(entry, canonical)
     entry["downloadUrl"] = f"{DOWNLOAD_BASE}/{module_id}.zip"
     if existing:
         identity = identity_from_entry(existing)
@@ -2687,6 +2705,7 @@ def publish(meta: dict[str, Any], dex: bytes, changelog: str) -> dict[str, Any]:
     else:
         modules.append(entry)
     index["updatedAt"] = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+    release_signing.sign_index(index)
 
     message = f"自动发布扩展模块 {module_id} {version} ({version_code})"
     put_file(f"source/{module_id}/module.json", (json.dumps(clean_meta, ensure_ascii=False, indent=2) + "\n").encode("utf-8"), message)
