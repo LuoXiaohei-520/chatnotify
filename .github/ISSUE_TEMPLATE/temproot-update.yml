@@ -6,6 +6,8 @@ body:
     attributes:
       value: |
         更新已有方案。标题里的「[方案更新] 方案标识」不要改。
+        方案名称、介绍、开发者、适用设备等信息都可选填；留空会自动沿用该方案当前线上信息，只有填写后才会替换。
+        更新日志只写本次更新内容。
         - 新版本号必须高于旧版本。
         - 仅原上传者、原始漏洞方案开发者、维护者或管理员可更新。
         - 上传后自动检查，通过后更新到方案仓库。
@@ -13,10 +15,49 @@ body:
     id: package
     attributes:
       label: 方案源码 / APK / 方案包
-      description: 上传新版源码 zip、APK 或方案包。
+      description: 上传新版源码 zip、APK 或方案包；多个内核按「支持的内核」顺序逐个上传。
       placeholder: 点这里上传文件，完成后保留链接再提交。
     validations:
       required: true
+  - type: input
+    id: scheme_name
+    attributes:
+      label: 方案名称
+      description: 选填；留空沿用线上方案名称，填写则替换。
+      placeholder: 例如：PD2546 · 6.12.58 临时 Root
+    validations:
+      required: false
+  - type: input
+    id: developer
+    attributes:
+      label: 开发者
+      description: 选填；留空沿用线上开发者，填写则替换。
+      placeholder: 例如：酷安：@凉嗖
+    validations:
+      required: false
+  - type: input
+    id: author_link
+    attributes:
+      label: 开发者关注链接
+      description: 选填；多个链接用空格隔开。留空沿用线上链接。
+      placeholder: 例如：https://www.coolapk.com/u/20024119
+    validations:
+      required: false
+  - type: input
+    id: device
+    attributes:
+      label: 适用设备
+      description: 选填；留空沿用线上适用设备，填写则替换。
+      placeholder: 例如：iQOO 15 Ultra（PD2546）
+    validations:
+      required: false
+  - type: textarea
+    id: kernel
+    attributes:
+      label: 支持的内核
+      description: 选填；每行一个，多个方案包按此顺序对应；不填会自动识别。
+    validations:
+      required: false
   - type: input
     id: version
     attributes:
@@ -33,13 +74,6 @@ body:
       placeholder: 例如：26
     validations:
       required: false
-  - type: textarea
-    id: kernel
-    attributes:
-      label: 支持的内核
-      description: 选填；每行一个，多个方案包按此顺序对应；不填会自动识别。
-    validations:
-      required: false
   - type: dropdown
     id: engine
     attributes:
@@ -51,11 +85,53 @@ body:
         - 无需 ADB（uar-v19）
     validations:
       required: false
+  - type: input
+    id: managers
+    attributes:
+      label: 支持的管理器
+      description: 选填；多个用逗号隔开；留空沿用线上信息。
+      placeholder: 例如：kernelsu,sukisu,next,bakasu,yukisu,finasu,sukisu_nova
+    validations:
+      required: false
+  - type: input
+    id: warning
+    attributes:
+      label: 风险提示
+      description: 选填；留空沿用线上提示，填写则替换。
+      placeholder: 例如：该方案失败率较高，失败后请重试。
+    validations:
+      required: false
+  - type: input
+    id: scheme_summary
+    attributes:
+      label: 方案简介
+      description: 选填；留空沿用线上简介，填写则替换。
+      placeholder: 例如：适用于 iQOO 15 Ultra（PD2546）。
+    validations:
+      required: false
+  - type: textarea
+    id: scheme_description
+    attributes:
+      label: 方案说明
+      description: 选填；留空沿用线上说明，填写则替换。
+      placeholder: 例如：支持 KernelSU、SukiSU 等管理器。
+    validations:
+      required: false
+  - type: textarea
+    id: open_source_declaration
+    attributes:
+      label: 开源项目声明
+      description: 选填；每行一条：名称 | 链接 | 备注（可选）。留空沿用线上声明。
+      placeholder: |
+        例如：
+        CVE-2026-99491 | https://github.com/Yunnian/CVE-2026-99491 | 原始漏洞项目
+    validations:
+      required: false
   - type: textarea
     id: changelog
     attributes:
       label: 更新日志
-      description: 选填；一行一条。
+      description: 选填；一行一条；留空沿用线上更新日志。
       placeholder: |
         例如：
         1. 修复问题。

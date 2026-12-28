@@ -423,6 +423,13 @@ def check_upload_identity_security() -> None:
     assert "sync_editable_from_index(meta, current)" in (root / "scripts/module-upload/edit_module.py").read_text(encoding="utf-8")
     temproot_template = (root / ".github/ISSUE_TEMPLATE/temproot-update.yml").read_text(encoding="utf-8")
     assert 'title: "[方案更新] "' in temproot_template and "label: 方案源码 / APK / 方案包" in temproot_template
+    for label in (
+        "label: 方案名称", "label: 开发者", "label: 开发者关注链接", "label: 适用设备",
+        "label: 支持的管理器", "label: 风险提示", "label: 方案简介", "label: 方案说明",
+        "label: 开源项目声明", "label: 更新日志",
+    ):
+        assert label in temproot_template, f"temproot-update.yml 缺少字段：{label}"
+    assert "优先沿用线上已有方案" in (root / "AGENTS.md").read_text(encoding="utf-8")
     duplicate_src = (root / "scripts/module-upload/duplicate_detector.py").read_text(encoding="utf-8")
     assert "update_target_from_title" in duplicate_src and "版本必须高于旧版本" in duplicate_src
     assert "update_authorized_ids" in duplicate_src and "原始开源模块开发者" in duplicate_src
@@ -487,7 +494,10 @@ def check_release_signing_rules() -> None:
         text = (root / ".github/workflows" / name).read_text(encoding="utf-8")
         assert "MODULE_SIGNING_KEY: ${{ secrets.MODULE_SIGNING_KEY }}" in text, f"{name} 缺少 MODULE_SIGNING_KEY"
     temproot_upload = (root / ".github/workflows" / "temproot-upload.yml").read_text(encoding="utf-8")
-    assert "be6f78c8f0d97127b30050499817a8cc3f960d09" in temproot_upload
+    assert "7314b99eec384d5254f09b140318aaf4b355b237" in temproot_upload
+    assert "fdb9009efc50b2df85ffe9e0114167b01fa1d1a82240fba1ad22feafdeb4515a" in temproot_upload
+    security_utils = (upload / "security_utils.py").read_text(encoding="utf-8")
+    assert "def redact_secrets(" in security_utils and "def safe_exception_text(" in security_utils
     agents = (root / "AGENTS.md").read_text(encoding="utf-8")
     assert "所有模块/方案索引写入必须重新签名" in agents
     copilot = (root / ".github/copilot-instructions.md").read_text(encoding="utf-8")
