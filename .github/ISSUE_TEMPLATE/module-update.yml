@@ -6,6 +6,8 @@ body:
     attributes:
       value: |
         更新已有模块。标题里的「[模块更新] 模块编号」不要改。
+        模块名称、介绍、开发者、兼容信息等都可选填；留空会自动沿用该模块当前线上信息，只有填写后才会替换。
+        更新日志只写本次更新内容。
         APK 请先打成 zip 再传（表单不收 .apk）。
         - 新版本号必须高于旧版本。
         - 仅原上传者、原始开源模块开发者、维护者或管理员可更新。
@@ -18,6 +20,80 @@ body:
       placeholder: 点这里上传文件，完成后保留链接再提交。
     validations:
       required: true
+  - type: input
+    id: module_name
+    attributes:
+      label: 模块名称
+      description: 选填；留空沿用线上名称，填写则替换。
+      placeholder: 例如：iQOO游戏肩键黑名单解锁
+    validations:
+      required: false
+  - type: textarea
+    id: module_intro
+    attributes:
+      label: 模块介绍
+      description: 选填；留空沿用线上介绍，填写则替换。
+      placeholder: 例如：解除iQOO游戏肩键黑名单，让您用上满血的游戏肩键扩展
+    validations:
+      required: false
+  - type: input
+    id: developer
+    attributes:
+      label: 开发者
+      description: 选填；留空沿用线上开发者，填写则替换。
+      placeholder: 例如：小芳数码
+    validations:
+      required: false
+  - type: input
+    id: author_link
+    attributes:
+      label: 开发者关注链接
+      description: 选填；多个链接用空格隔开。留空沿用线上链接。
+      placeholder: 例如：https://www.coolapk.com/u/29628826
+    validations:
+      required: false
+  - type: input
+    id: systems
+    attributes:
+      label: 支持的系统版本
+      description: 选填；多个用逗号隔开。留空沿用线上信息。
+      placeholder: 例如：OriginOS 7
+    validations:
+      required: false
+  - type: input
+    id: devices
+    attributes:
+      label: 支持的机型
+      description: 选填；多个用逗号隔开。留空沿用线上信息。
+      placeholder: 例如：支持肩键的机型
+    validations:
+      required: false
+  - type: input
+    id: scope_versions
+    attributes:
+      label: 支持的作用域版本
+      description: 选填；多个用逗号隔开。留空沿用线上信息。
+      placeholder: 例如：游戏魔盒V15.0.08.02_de, 游戏魔盒V15.0.10.00
+    validations:
+      required: false
+  - type: input
+    id: open_source
+    attributes:
+      label: 原始开源链接
+      description: 选填；留空沿用线上信息。
+      placeholder: 例如：https://github.com/xxx/yyy
+    validations:
+      required: false
+  - type: textarea
+    id: open_source_declaration
+    attributes:
+      label: 开源项目声明
+      description: 选填；每行一条：名称 | 链接 | 备注（可选）。留空沿用线上声明。
+      placeholder: |
+        例如：
+        FucSuperX | https://github.com/LuZe0y/FucSuperX | GPL-3.0
+    validations:
+      required: false
   - type: textarea
     id: changelog
     attributes:

@@ -255,6 +255,8 @@ def main() -> int:
 
     def apply_form_metadata_with_defaults(meta: dict[str, Any], issue_body: str) -> None:
         _enforce_daily_limit()
+        # 更新已有模块：先继承线上原模块信息，再由更新表单中明确填写的内容覆盖。
+        base.apply_existing_update_metadata(meta, os.environ.get("ISSUE_TITLE", "").strip())
         original_apply_form_metadata(meta, open_source.mask_original_source_section(issue_body))
         open_source.apply_upload_declarations(meta, issue_body)
         compat.fill_compatibility(meta)

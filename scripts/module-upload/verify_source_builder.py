@@ -381,6 +381,46 @@ def check_upload_identity_security() -> None:
     assert "[方案更新]" in temproot_workflow and "ISSUE_TITLE:" in temproot_workflow
     module_template = (root / ".github/ISSUE_TEMPLATE/module-update.yml").read_text(encoding="utf-8")
     assert 'title: "[模块更新] "' in module_template and "label: 模块包" in module_template
+    for label in (
+        "label: 模块名称", "label: 模块介绍", "label: 开发者", "label: 开发者关注链接",
+        "label: 支持的系统版本", "label: 支持的机型", "label: 支持的作用域版本",
+        "label: 原始开源链接", "label: 开源项目声明", "label: 更新日志",
+    ):
+        assert label in module_template, f"module-update.yml 缺少字段：{label}"
+    inherited = {
+        "id": "demo", "name": "新包名称", "summary": "新包简介", "description": "新包简介",
+        "author": "新包作者", "authorLinks": [], "systems": [], "devices": [], "scopeVersions": [],
+        "upstreamUrl": "", "openSource": [{"name": "新包声明", "url": "https://github.com/new/dep"}],
+        "scope": ["com.example.app"], "version": "1.3", "versionCode": 4,
+    }
+    existing = {
+        "id": "demo", "name": "旧模块名称", "summary": "旧模块介绍", "description": "旧模块介绍",
+        "author": "小芳数码", "authorLinks": [{"platform": "酷安", "handle": "小芳数码", "url": "https://www.coolapk.com/u/1"}],
+        "systems": ["OriginOS 7"], "devices": ["支持肩键的机型"], "scopeVersions": ["游戏魔盒V15.0.10.00"],
+        "upstreamUrl": "https://github.com/old/source", "openSource": [{"name": "旧声明", "url": "https://github.com/old/dep"}],
+        "version": "1.2", "versionCode": 3,
+    }
+    pm.inherit_existing_module_meta(inherited, [existing])
+    assert inherited["name"] == "旧模块名称" and inherited["summary"] == "旧模块介绍"
+    assert inherited["description"] == "旧模块介绍" and inherited["author"] == "小芳数码"
+    assert inherited["authorLinks"][0]["url"] == "https://www.coolapk.com/u/1"
+    assert inherited["systems"] == ["OriginOS 7"] and inherited["devices"] == ["支持肩键的机型"]
+    assert inherited["scopeVersions"] == ["游戏魔盒V15.0.10.00"]
+    assert inherited["upstreamUrl"] == "https://github.com/old/source"
+    assert inherited["openSource"][0]["url"] == "https://github.com/old/dep"
+    assert inherited["scope"] == ["com.example.app"] and inherited["versionCode"] == 4
+    overridden = {
+        "id": "demo", "name": "新包名称", "summary": "新包简介", "author": "新包作者",
+        "authorLinks": [], "systems": [], "devices": [], "scopeVersions": [],
+    }
+    pm.inherit_existing_module_meta(overridden, [existing])
+    pm.apply_form_metadata(overridden, "### 模块名称\n\n表单新名称\n\n### 模块介绍\n\n表单新介绍\n\n### 开发者\n\n表单作者\n\n### 更新日志\n\n1. 改动")
+    assert overridden["name"] == "表单新名称" and overridden["summary"] == "表单新介绍"
+    assert overridden["description"] == "表单新介绍" and overridden["author"] == "表单作者"
+    assert overridden["authorLinks"][0]["url"] == "https://www.coolapk.com/u/1"
+    assert "inherit_existing_module_meta" in (root / "scripts/module-upload/publish_module.py").read_text(encoding="utf-8")
+    assert "apply_existing_update_metadata" in (root / "scripts/module-upload/auto_publish_module.py").read_text(encoding="utf-8")
+    assert "sync_editable_from_index(meta, current)" in (root / "scripts/module-upload/edit_module.py").read_text(encoding="utf-8")
     temproot_template = (root / ".github/ISSUE_TEMPLATE/temproot-update.yml").read_text(encoding="utf-8")
     assert 'title: "[方案更新] "' in temproot_template and "label: 方案源码 / APK / 方案包" in temproot_template
     duplicate_src = (root / "scripts/module-upload/duplicate_detector.py").read_text(encoding="utf-8")

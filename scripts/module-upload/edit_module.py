@@ -365,8 +365,7 @@ def main() -> int:
                 )
             meta, dex = new_meta, new_dex
             replaced = True
-        else:
-            sync_editable_from_index(meta, current)
+        sync_editable_from_index(meta, current)
         pub.apply_identity_to_meta(meta, current)
         changed = apply_edit_fields(meta, body, old_meta)
         if not changed and not replaced:

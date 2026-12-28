@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import io
 import json
@@ -470,6 +471,86 @@ def existing_list(meta: dict[str, Any], key: str, legacy_key: str | None = None)
             return cleaned
     single = meta.get(legacy_key) if legacy_key else None
     return [single.strip()] if isinstance(single, str) and single.strip() else []
+
+
+UPDATE_METADATA_KEYS = (
+    "name", "summary", "description", "author", "authorLinks",
+    "systems", "devices", "scopeVersions", "upstreamUrl", "openSource",
+)
+STABLE_UPDATE_REPO = os.environ.get("DUP_STABLE_REPO", "LuoXiaohei520/chatnotify-modules").strip()
+BETA_UPDATE_REPO = os.environ.get("DUP_BETA_REPO", "LuoXiaohei520/chatnotify-modules-beta").strip()
+
+
+def read_repo_modules(repo: str, branch: str = "master") -> list[dict[str, Any]]:
+    token = os.environ.get("GITEE_TOKEN", "").strip()
+    index: Any = None
+    if token:
+        try:
+            response = requests.get(
+                f"{GITEE_API}/repos/{repo}/contents/modules.json",
+                params={"access_token": token, "ref": branch},
+                timeout=45,
+            )
+            if response.status_code == 200:
+                content = (response.json() or {}).get("content") or ""
+                if content:
+                    index = json.loads(base64.b64decode(content).decode("utf-8"))
+        except Exception:  # noqa: BLE001 - 回退到 raw 读取
+            index = None
+    if index is None:
+        response = requests.get(
+            f"https://gitee.com/{repo}/raw/{branch}/modules.json",
+            params={"t": int(time.time() * 1000)},
+            headers={"Cache-Control": "no-cache", "Pragma": "no-cache"},
+            timeout=45,
+        )
+        if response.status_code != 200:
+            raise PublishError(f"读取已有模块索引失败：{repo}（HTTP {response.status_code}）")
+        try:
+            index = response.json()
+        except ValueError as exc:
+            raise PublishError(f"已有模块索引不是有效 JSON：{repo}") from exc
+    if not isinstance(index, dict) or not isinstance(index.get("modules"), list):
+        raise PublishError(f"已有模块索引结构无效：{repo}")
+    if not release_signing.verify_index(index):
+        raise PublishError(f"已有模块索引签名校验失败，已拒绝继续更新：{repo}")
+    return [item for item in index["modules"] if isinstance(item, dict)]
+
+
+def inherit_existing_module_meta(meta: dict[str, Any], entries: list[dict[str, Any]]) -> None:
+    """更新已有模块时，未在更新表单填写的信息沿用线上原值，包内新值不覆盖展示信息。"""
+    for key in UPDATE_METADATA_KEYS:
+        for entry in entries:
+            if key in ("summary", "description"):
+                summary = str(entry.get("summary") or "").strip()
+                description = str(entry.get("description") or "").strip()
+                if summary or description:
+                    meta["summary"] = summary or description
+                    meta["description"] = description or summary
+                    break
+                continue
+            value = entry.get(key)
+            if isinstance(value, str) and value.strip():
+                meta[key] = value.strip()
+                break
+            if isinstance(value, (list, dict)) and value:
+                meta[key] = copy.deepcopy(value)
+                break
+
+
+def apply_existing_update_metadata(meta: dict[str, Any], title: str) -> None:
+    target = update_target_from_title(title)
+    if not target or target != str(meta.get("id") or "").strip():
+        return
+    entries: list[dict[str, Any]] = []
+    for repo in (BETA_UPDATE_REPO, STABLE_UPDATE_REPO):
+        match = next(
+            (item for item in read_repo_modules(repo) if str(item.get("id") or "").strip() == target),
+            None,
+        )
+        if match:
+            entries.append(match)
+    inherit_existing_module_meta(meta, entries)
 
 
 def apply_form_metadata(meta: dict[str, Any], issue_body: str) -> None:
