@@ -321,13 +321,67 @@ def parse_store(text: str) -> dict[str, Any]:
         raise AdminError("线上公告索引不是有效 JSON") from exc
     if not isinstance(data, dict) or not isinstance(data.get("announcements"), list):
         raise AdminError("线上公告索引结构无效")
+    raw_pending = data.get("pending", [])
+    if not isinstance(raw_pending, list):
+        raise AdminError("线上待发布索引结构无效")
     announcements = [validate_entry(item) for item in data["announcements"]]
-    if len(announcements) > MAX_ANNOUNCEMENTS:
+    pending = [validate_entry(item) for item in raw_pending]
+    if len(announcements) > MAX_ANNOUNCEMENTS or len(pending) > MAX_ANNOUNCEMENTS:
         raise AdminError("线上公告数量超过上限")
-    ids = [item["id"] for item in announcements]
+    ids = [item["id"] for item in announcements] + [item["id"] for item in pending]
     if len(ids) != len(set(ids)):
         raise AdminError("线上公告索引存在重复编号")
-    return {"announcements": announcements}
+    return {"announcements": announcements, "pending": pending}
+
+
+def normalize_store(store: dict[str, Any]) -> None:
+    seen: set[str] = set()
+    published: list[dict[str, Any]] = []
+    for item in store["announcements"]:
+        ident = item.get("id")
+        if ident not in seen:
+            seen.add(ident)
+            published.append(item)
+    pending: list[dict[str, Any]] = []
+    for item in store["pending"]:
+        ident = item.get("id")
+        if ident not in seen:
+            seen.add(ident)
+            pending.append(item)
+    published.sort(key=lambda item: item.get("publishedAt", 0), reverse=True)
+    pending.sort(key=lambda item: item.get("publishedAt", 0))
+    del published[MAX_ANNOUNCEMENTS:]
+    del pending[MAX_ANNOUNCEMENTS:]
+    store["announcements"] = published
+    store["pending"] = pending
+
+
+def reconcile_schedule(store: dict[str, Any], now_ms: int) -> tuple[int, int]:
+    future_ids = {item["id"] for item in store["announcements"] if item.get("publishedAt", 0) > now_ms}
+    moved_to_pending = 0
+    if future_ids:
+        future_items = [item for item in store["announcements"] if item.get("id") in future_ids]
+        store["announcements"] = [item for item in store["announcements"] if item.get("id") not in future_ids]
+        pending_ids = {item["id"] for item in store["pending"]}
+        for item in future_items:
+            if item["id"] not in pending_ids:
+                store["pending"].append(item)
+                pending_ids.add(item["id"])
+                moved_to_pending += 1
+    due_ids = {item["id"] for item in store["pending"] if item.get("publishedAt", 0) <= now_ms}
+    moved_to_published = 0
+    if due_ids:
+        due_items = [item for item in store["pending"] if item.get("id") in due_ids]
+        store["pending"] = [item for item in store["pending"] if item.get("id") not in due_ids]
+        published_ids = {item["id"] for item in store["announcements"]}
+        for item in due_items:
+            if item["id"] not in published_ids:
+                store["announcements"].append(item)
+                published_ids.add(item["id"])
+                moved_to_published += 1
+    if future_ids or due_ids:
+        normalize_store(store)
+    return moved_to_published, moved_to_pending
 
 
 def apply_publish(
@@ -341,8 +395,15 @@ def apply_publish(
     images = payload["images"]
     published_at = payload["published_at"] if category == "scheduled" else now_ms
     announcements = store["announcements"]
-    existing = next((item for item in announcements if item.get("issueNumber") == issue_number), None)
+    pending = store["pending"]
+    existing = next(
+        (item for item in announcements + pending if item.get("issueNumber") == issue_number),
+        None,
+    )
+    target_list = pending if (category == "scheduled" and published_at > now_ms) else announcements
     if existing is not None:
+        ident = existing["id"]
+        announcements.remove(existing) if existing in announcements else pending.remove(existing)
         existing["content"] = content
         existing["category"] = category
         existing["publishedAt"] = published_at
@@ -351,10 +412,11 @@ def apply_publish(
             existing["images"] = images
         else:
             existing.pop("images", None)
-        announcements.sort(key=lambda item: item.get("publishedAt", 0), reverse=True)
-        return existing["id"], False, published_at
+        target_list.append(existing)
+        normalize_store(store)
+        return ident, False, published_at
     ident = f"ann_{published_at}_{secrets.token_hex(3)}"
-    while any(item.get("id") == ident for item in announcements):
+    while any(item.get("id") == ident for item in announcements + pending):
         ident = f"ann_{published_at}_{secrets.token_hex(3)}"
     entry: dict[str, Any] = {
         "id": ident,
@@ -366,17 +428,20 @@ def apply_publish(
     }
     if images:
         entry["images"] = images
-    announcements.append(entry)
-    announcements.sort(key=lambda item: item.get("publishedAt", 0), reverse=True)
-    del announcements[MAX_ANNOUNCEMENTS:]
+    target_list.append(entry)
+    normalize_store(store)
     return ident, True, published_at
 
 
 def apply_delete(store: dict[str, Any], ident: str) -> bool:
-    announcements = store["announcements"]
-    before = len(announcements)
-    store["announcements"] = [item for item in announcements if item.get("id") != ident]
-    return len(store["announcements"]) != before
+    removed = False
+    for key in ("announcements", "pending"):
+        items = store[key]
+        kept = [item for item in items if item.get("id") != ident]
+        if len(kept) != len(items):
+            removed = True
+        store[key] = kept
+    return removed
 
 
 def gitee_request(method: str, *, params: dict[str, Any] | None = None, payload: dict[str, Any] | None = None) -> HttpResponse:
@@ -396,7 +461,7 @@ def gitee_request(method: str, *, params: dict[str, Any] | None = None, payload:
 def read_store() -> tuple[dict[str, Any], str | None]:
     response = gitee_request("GET", params={"ref": GITEE_BRANCH})
     if response.status_code == 404:
-        return {"announcements": []}, None
+        return {"announcements": [], "pending": []}, None
     if response.status_code != 200:
         raise AdminError(f"读取公告索引失败（HTTP {response.status_code}）")
     data = response_json(response)
@@ -426,11 +491,13 @@ def write_store(store: dict[str, Any], sha: str | None, message: str) -> HttpRes
     return gitee_request("POST", payload=payload)
 
 
-def mutate_store(mutator: Any) -> Any:
+def mutate_store(mutator: Any, skip_when: Any = None) -> Any:
     last_error: AdminError | None = None
     for attempt in range(5):
         store, sha = read_store()
         result = mutator(store)
+        if skip_when is not None and skip_when(result):
+            return result
         response = write_store(store, sha, "chore: 更新公告")
         if response.status_code in (200, 201):
             return result
@@ -588,6 +655,7 @@ def festival_content(name: str) -> str:
 
 def run_festival_sync() -> int:
     today = datetime.now(TZ).date()
+    now_ms = int(time.time() * 1000)
     horizon = today + timedelta(days=FESTIVAL_LOOKAHEAD_DAYS)
     events = [
         event
@@ -600,7 +668,7 @@ def run_festival_sync() -> int:
     last_error: AdminError | None = None
     for attempt in range(5):
         store, sha = read_store()
-        existing = {item["id"] for item in store["announcements"]}
+        existing = {item["id"] for item in store["announcements"] + store["pending"]}
         added: list[str] = []
         for event in events:
             ident = event["id"]
@@ -623,14 +691,16 @@ def run_festival_sync() -> int:
                     "category": "festival",
                 }
             )
-            store["announcements"].append(entry)
+            if timestamp <= now_ms:
+                store["announcements"].append(entry)
+            else:
+                store["pending"].append(entry)
             existing.add(ident)
             added.append(ident)
         if not added:
             print("节日节气公告已是最新")
             return 0
-        store["announcements"].sort(key=lambda item: item.get("publishedAt", 0), reverse=True)
-        del store["announcements"][MAX_ANNOUNCEMENTS:]
+        normalize_store(store)
         response = write_store(store, sha, "chore: 添加节日节气祝福")
         if response.status_code in (200, 201):
             print(f"已添加 {len(added)} 条节日节气公告")
@@ -641,6 +711,20 @@ def run_festival_sync() -> int:
             continue
         raise AdminError(f"写入公告索引失败（HTTP {response.status_code}）")
     raise last_error or AdminError("写入公告索引失败：多次冲突")
+
+
+def run_promote() -> int:
+    now_ms = int(time.time() * 1000)
+
+    def promote(store: dict[str, Any]) -> tuple[int, int]:
+        return reconcile_schedule(store, now_ms)
+
+    moved_published, moved_pending = mutate_store(promote, skip_when=lambda result: result == (0, 0))
+    if moved_published == 0 and moved_pending == 0:
+        print("没有需要处理的定时公告")
+    else:
+        print(f"已发布 {moved_published} 条，转入待发布 {moved_pending} 条")
+    return 0
 
 
 def run() -> int:
@@ -699,9 +783,14 @@ def run() -> int:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--festival-sync"]:
+    commands = {
+        "--festival-sync": run_festival_sync,
+        "--promote": run_promote,
+    }
+    command = commands.get(" ".join(sys.argv[1:]))
+    if command is not None:
         try:
-            sys.exit(run_festival_sync())
+            sys.exit(command())
         except AdminError as exc:
             print(f"处理失败：{redact(exc).strip() or type(exc).__name__}", file=sys.stderr)
             sys.exit(1)
