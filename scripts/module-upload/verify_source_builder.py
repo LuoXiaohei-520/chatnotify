@@ -288,7 +288,7 @@ def check_upload_security_scan() -> None:
         "com/liquidglass/chatnotify/FanBridge": "宿主 root 桥接入口",
         "com.liquidglass.chatnotify.MainActivity": "访问宿主内部接口",
         "com/liquidglass/chatnotify/PluginStore": "访问宿主内部接口",
-        "com.liquidglass.chatnotify.RuntimeGate": "访问宿主内部接口",
+        "com/liquidglass/chatnotify/RuntimeGate": "访问宿主内部接口",
         "invoke(probeRoot)": "调用宿主 Root 桥接函数",
         "runRootCaptureCode(bin, cmd)": "调用宿主 Root 桥接函数",
         "killScopeProcess(context, name)": "调用宿主 Root 桥接函数",
@@ -397,6 +397,21 @@ def check_upload_identity_security() -> None:
     assert "原始漏洞方案开发者" in temproot_template and "原始漏洞方案仓库开发者" in (root / ".github/ISSUE_TEMPLATE/temproot-upload.yml").read_text(encoding="utf-8")
 
 
+def check_hot_toggle_rules() -> None:
+    root = Path(__file__).resolve().parents[2]
+    agents = (root / "AGENTS.md").read_text(encoding="utf-8")
+    assert "热切换必须完整原地生效" in agents and "返回 `true`" in agents and "不能交半成品" in agents
+    assert "onHostDeactivated" in agents and "实时配置" in agents
+    lessons = (root / "scripts/module-upstream/FIX_LESSONS.md").read_text(encoding="utf-8")
+    assert "LiquidTab 3.0.8 热切换是半成品" in lessons and "单应用开关" in lessons
+    copilot = (root / ".github/copilot-instructions.md").read_text(encoding="utf-8")
+    assert "热切换必须完整原地生效" in copilot and "check_hot_toggle_rules" not in copilot
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    assert "热切换模块规则" in readme
+    upstream_readme = (root / "scripts/module-upstream/README.md").read_text(encoding="utf-8")
+    assert "热切换必须完整原地生效" in upstream_readme
+
+
 if __name__ == "__main__":
     check_xposed_kotlin()
     check_native_kotlin()
@@ -406,4 +421,5 @@ if __name__ == "__main__":
     check_adapter_framework_package()
     check_upload_security_scan()
     check_upload_identity_security()
-    print("源码构建器校验通过：Kotlin Xposed、Kotlin 原生插件、Java Xposed、作用域与日志规范化、框架包名适配、上传 Root 安全检测、上传身份与附件下载安全、原始开源开发者更新授权、更新校验与已有模块保护")
+    check_hot_toggle_rules()
+    print("源码构建器校验通过：Kotlin Xposed、Kotlin 原生插件、Java Xposed、作用域与日志规范化、框架包名适配、上传 Root 安全检测、上传身份与附件下载安全、原始开源开发者更新授权、更新校验与已有模块保护、热切换规则回写")
