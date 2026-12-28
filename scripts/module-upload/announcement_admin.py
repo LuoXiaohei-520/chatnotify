@@ -10,10 +10,11 @@ import re
 import secrets
 import sys
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from typing import Any
-
-import requests
 
 OWNER_ID = "364814996"
 GITEE_OWNER = "LuoXiaohei520"
@@ -23,6 +24,7 @@ ANNOUNCEMENTS_PATH = "announcements.json"
 GITEE_API = "https://gitee.com/api/v5"
 GITHUB_API = "https://api.github.com"
 TIMEOUT = 45
+MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_ANNOUNCEMENTS = 200
 MAX_CONTENT = 2000
 MIN_TIME = 1_700_000_000_000
@@ -47,6 +49,12 @@ class AdminError(Exception):
     pass
 
 
+class HttpResponse:
+    def __init__(self, status_code: int, content: bytes) -> None:
+        self.status_code = status_code
+        self.content = content
+
+
 def redact(text: object) -> str:
     value = str(text or "")
     for secret in (GITEE_TOKEN, GITHUB_TOKEN):
@@ -55,6 +63,33 @@ def redact(text: object) -> str:
             if len(secret) >= 16:
                 value = value.replace(secret[:8], "***")
     return value
+
+
+def response_json(response: HttpResponse) -> Any:
+    try:
+        return json.loads(response.content.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise AdminError("响应内容不是有效 JSON") from exc
+
+
+def http_request(method: str, url: str, headers: dict[str, str], payload: dict[str, Any] | None = None) -> HttpResponse:
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+    request = urllib.request.Request(
+        url,
+        data=data,
+        method=method,
+        headers={"User-Agent": "chatnotify-announcement-bot", "Content-Type": "application/json", **headers},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+            body = response.read(MAX_RESPONSE_BYTES + 1)
+            status = response.status
+    except urllib.error.HTTPError as exc:
+        body = exc.read(MAX_RESPONSE_BYTES + 1)
+        status = exc.code
+    if len(body) > MAX_RESPONSE_BYTES:
+        raise AdminError("响应内容过大")
+    return HttpResponse(status, body)
 
 
 def sanitize_content(raw: str) -> str:
@@ -171,16 +206,17 @@ def apply_delete(store: dict[str, Any], ident: str) -> bool:
     return len(store["announcements"]) != before
 
 
-def gitee_request(method: str, *, params: dict[str, Any] | None = None, payload: dict[str, Any] | None = None) -> requests.Response:
+def gitee_request(method: str, *, params: dict[str, Any] | None = None, payload: dict[str, Any] | None = None) -> HttpResponse:
     if not GITEE_TOKEN:
         raise AdminError("服务端未配置 GITEE_TOKEN")
-    return requests.request(
+    url = f"{GITEE_API}/repos/{GITEE_OWNER}/{GITEE_REPO}/contents/{ANNOUNCEMENTS_PATH}"
+    if params:
+        url = f"{url}?{urllib.parse.urlencode(params)}"
+    return http_request(
         method,
-        f"{GITEE_API}/repos/{GITEE_OWNER}/{GITEE_REPO}/contents/{ANNOUNCEMENTS_PATH}",
-        params=params,
-        json=payload,
-        headers={"Authorization": f"Bearer {GITEE_TOKEN}", "Accept": "application/json"},
-        timeout=TIMEOUT,
+        url,
+        {"Authorization": f"Bearer {GITEE_TOKEN}", "Accept": "application/json"},
+        payload,
     )
 
 
@@ -190,10 +226,7 @@ def read_store() -> tuple[dict[str, Any], str | None]:
         return {"announcements": []}, None
     if response.status_code != 200:
         raise AdminError(f"读取公告索引失败（HTTP {response.status_code}）")
-    try:
-        data = response.json()
-    except ValueError as exc:
-        raise AdminError("读取公告索引失败：响应不是 JSON") from exc
+    data = response_json(response)
     if not isinstance(data, dict):
         raise AdminError("读取公告索引失败：结构无效")
     encoded = data.get("content")
@@ -207,7 +240,7 @@ def read_store() -> tuple[dict[str, Any], str | None]:
     return parse_store(text), sha
 
 
-def write_store(store: dict[str, Any], sha: str | None, message: str) -> requests.Response:
+def write_store(store: dict[str, Any], sha: str | None, message: str) -> HttpResponse:
     content = (json.dumps(store, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     payload: dict[str, Any] = {
         "content": base64.b64encode(content).decode("ascii"),
@@ -230,25 +263,24 @@ def mutate_store(mutator: Any) -> Any:
             return result
         if response.status_code in CONFLICT_STATUS:
             last_error = AdminError(f"写入公告索引冲突（HTTP {response.status_code}），请稍后重试")
-            time.sleep(1 + attempt)
+            time.sleep(0.3 + attempt * 0.3)
             continue
         raise AdminError(f"写入公告索引失败（HTTP {response.status_code}）")
     raise last_error or AdminError("写入公告索引失败：多次冲突")
 
 
-def github_request(method: str, path: str, payload: dict[str, Any] | None = None) -> requests.Response:
+def github_request(method: str, path: str, payload: dict[str, Any] | None = None) -> HttpResponse:
     if not GITHUB_TOKEN or not REPO_RE.fullmatch(GITHUB_REPO):
         raise AdminError("服务端未配置 GitHub 访问")
-    return requests.request(
+    return http_request(
         method,
         f"{GITHUB_API}/repos/{GITHUB_REPO}/{path}",
-        json=payload,
-        headers={
+        {
             "Authorization": f"Bearer {GITHUB_TOKEN}",
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
         },
-        timeout=TIMEOUT,
+        payload,
     )
 
 
@@ -326,7 +358,7 @@ def run() -> int:
         add_label("处理失败")
         comment(f"处理失败：{redact(exc).strip() or type(exc).__name__}")
         return 1
-    except requests.RequestException as exc:
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
         add_label("处理失败")
         comment(f"处理失败：{redact(exc).strip() or type(exc).__name__}")
         return 1
