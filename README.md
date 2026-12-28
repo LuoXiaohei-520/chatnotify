@@ -70,6 +70,10 @@ LSPosed 模块：在 OriginOS 的系统界面上，把第三方社交应用的�
 
 扩展模块上传支持 Java、Kotlin 及 Java/Kotlin 混编源码 zip（需包含 `AndroidManifest.xml`，现代 Gradle 工程的 `namespace`、`versionCode`、`versionName` 可直接写在 `build.gradle.kts`）；构建器会自动定位 Hook 入口并打包 Kotlin 运行时，与 Hook 无关的 Compose/UI 页面源码不会进入模块 DEX。Xposed 清单里的系统框架作用域 `android` 会自动归一为仓库规范的 `system`（系统框架）。加载时会再把仓库作用域 `system` 还原为原 Xposed 模块判断的 `android` 包名；宿主在系统框架进程刷新配置时同样按 `system` 匹配插件，并在更新系统框架模块后自动失效旧钩子、加载新版本。
 
+## 索引签名校验
+
+模块与临时 Root 仓库的索引、模块包和方案载荷均使用 Ed25519 离线签名校验；云端每次发布、修改、降级、转正、下架或上游同步都会自动重新签名，客户端发现索引被改动或签名不匹配时会拒绝使用该索引。
+
 ## 热切换模块规则
 
 声明支持热切换的扩展模块，总开关、模块内单应用开关和各设置开关必须原地热停用、热恢复，不能靠杀进程或重启作用域第三方应用冒充立即生效。停用后从后台切回不得卡死；关闭时还原原生底栏、顶栏、模糊、边距等界面并保留快照，重开时立即恢复；详见 `AGENTS.md` 第 18 条与 `scripts/module-upstream/FIX_LESSONS.md` 第 20 条。

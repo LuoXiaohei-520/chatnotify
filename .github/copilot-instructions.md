@@ -41,3 +41,5 @@
 19. 云端上传更新管理：App 的「上传更新模块 / 上传更新方案」弹窗必须提供「更新」「前往上传」「取消」；「更新」进入 `CloudUploadUpdatePage`，列出当前用户上传或维护的目标并打开带 `[模块更新]` / `[方案更新]` 标题的 GitHub 云端更新表单。App 用户名筛选只是展示，不代表权限；云端必须按 GitHub 数字 ID 鉴权，跨正式版/测试版合并 `uploaderId` 与 `maintainers` 身份，严格校验目标编号一致、目标存在、`versionCode` 必须高于所有通道旧版本（管理员也不例外），并执行原有安全检测；驳回绝不得删除或修改原模块/方案。`verify_source_builder.py` 必须覆盖上述模板、workflow、标题解析、严格版本与已有模块保护。
 
 20. 热切换必须完整原地生效，不能只做元数据或半成品：声明 `hotToggle: true` 的模块，总开关、模块内单应用开关和各设置开关都要原地热停用、热恢复，禁止杀进程/重启作用域第三方应用冒充立即生效。停用时 visibility/preDraw 监听器必须 `return true` 跳过本模块绘制（不能 `return false` 导致后台应用切回卡死）；运行时钩子读实时配置，不能只读启动缓存；关闭要还原原生底栏/顶栏/模糊/insets/padding/背景/elevation/alpha 并保留快照，重开要重建/挂回液态视图；单应用开关关闭要立即还原并停用对应钩子。发布前静态检查上述模式并覆盖总开关关闭不卡死、重开立即恢复、单应用开关立即生效三项；`verify_source_builder.py` 必须断言规则写回 `AGENTS.md`/`FIX_LESSONS.md`/`copilot-instructions.md`/README。
+
+21. 所有模块/方案索引写入必须重新签名：`release_signing.py` 使用 Ed25519，读取索引必须 `verify_index`，写入前必须对条目 `sign_module_entry`/`sign_scheme_entry` 并重新 `sign_index`；禁止写回未签名条目或保留旧签名。所有相关 workflow 必须传 `MODULE_SIGNING_KEY`。已发生事故：自动发布测试版模块时未重签 `modules.json`，宿主拒绝使用索引并提示「模块仓库签名校验失败」。`verify_source_builder.py` 必须检查签名调用与 workflow 密钥传递。

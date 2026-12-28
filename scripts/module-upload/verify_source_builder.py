@@ -412,6 +412,50 @@ def check_hot_toggle_rules() -> None:
     assert "热切换必须完整原地生效" in upstream_readme
 
 
+def check_release_signing_rules() -> None:
+    root = Path(__file__).resolve().parents[2]
+    upload = root / "scripts" / "module-upload"
+    signing = (upload / "release_signing.py").read_text(encoding="utf-8")
+    assert "def sign_index(" in signing and "def verify_index(" in signing
+    assert "def sign_module_entry(" in signing and "def verify_module_entry(" in signing
+    assert "def sign_scheme_entry(" in signing and "def verify_scheme_entry(" in signing
+    atomic = (upload / "atomic_index.py").read_text(encoding="utf-8")
+    assert "release_signing.verify_index(index)" in atomic
+    assert "release_signing.sign_index(index)" in atomic
+    assert "release_signing.verify_module_entry(entry)" in atomic
+    assert "release_signing.sign_module_entry(entry, canonical)" in atomic
+    publish = (upload / "publish_module.py").read_text(encoding="utf-8")
+    assert "release_signing.verify_index(index)" in publish
+    assert "release_signing.sign_module_entry(entry, canonical)" in publish
+    assert "release_signing.sign_index(index)" in publish
+    assert "release_signing.verify_module_entry(found)" in publish
+    for name, needles in (
+        ("edit_module.py", ("release_signing.verify_module_entry(current)", "release_signing.sign_module_entry(entry, canonical)")),
+        ("downgrade_module.py", ("release_signing.sign_module_entry(restored, raw)",)),
+        ("promote_module.py", ("release_signing.verify_index(index)", "release_signing.verify_module_entry(entry)")),
+        ("temproot_admin.py", ("release_signing.verify_index(index)", "release_signing.sign_index(index)", "release_signing.sign_scheme_entry(item)")),
+    ):
+        source = (upload / name).read_text(encoding="utf-8")
+        for needle in needles:
+            assert needle in source, f"{name} 缺少签名调用：{needle}"
+    upstream = (root / "scripts" / "module-upstream" / "sync_upstream.py").read_text(encoding="utf-8")
+    assert "release_signing.verify_index(data)" in upstream
+    for name in (
+        "module-upload.yml", "module-edit.yml", "module-promote.yml", "module-unlist.yml",
+        "module-downgrade.yml", "module-upstream-sync.yml", "temproot-admin.yml", "temproot-upload.yml",
+    ):
+        text = (root / ".github/workflows" / name).read_text(encoding="utf-8")
+        assert "MODULE_SIGNING_KEY: ${{ secrets.MODULE_SIGNING_KEY }}" in text, f"{name} 缺少 MODULE_SIGNING_KEY"
+    temproot_upload = (root / ".github/workflows" / "temproot-upload.yml").read_text(encoding="utf-8")
+    assert "be6f78c8f0d97127b30050499817a8cc3f960d09" in temproot_upload
+    agents = (root / "AGENTS.md").read_text(encoding="utf-8")
+    assert "所有模块/方案索引写入必须重新签名" in agents
+    copilot = (root / ".github/copilot-instructions.md").read_text(encoding="utf-8")
+    assert "所有模块/方案索引写入必须重新签名" in copilot
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    assert "索引签名校验" in readme
+
+
 if __name__ == "__main__":
     check_xposed_kotlin()
     check_native_kotlin()
@@ -422,4 +466,5 @@ if __name__ == "__main__":
     check_upload_security_scan()
     check_upload_identity_security()
     check_hot_toggle_rules()
-    print("源码构建器校验通过：Kotlin Xposed、Kotlin 原生插件、Java Xposed、作用域与日志规范化、框架包名适配、上传 Root 安全检测、上传身份与附件下载安全、原始开源开发者更新授权、更新校验与已有模块保护、热切换规则回写")
+    check_release_signing_rules()
+    print("源码构建器校验通过：Kotlin Xposed、Kotlin 原生插件、Java Xposed、作用域与日志规范化、框架包名适配、上传 Root 安全检测、上传身份与附件下载安全、原始开源开发者更新授权、更新校验与已有模块保护、热切换规则回写、索引签名与密钥传递")

@@ -135,3 +135,11 @@
 - 单应用开关关闭必须立刻还原该应用原生界面并停用对应钩子，不得要求重启应用才生效；每个适配器都要核对停用清理、原生视图快照与重新启用路径。
 - 回归门禁：涉及热切换的模块必须静态检查停用监听器无 `return false`、门控为实时读取、适配器有 `onHostDeactivated`/恢复路径与重建入口；离线编译通过不算验证，发布前必须覆盖“总开关关闭后进后台应用不卡死、重开立即恢复、单应用开关立即生效”三项，未真机验证要在交付说明中明确标注。
 - 已发生事故：LiquidTab 3.0.8 关闭总开关后进入后台高德/B站等应用卡死，重开总开关不恢复液态底栏和顶栏，应用列表单开关关闭后仍需重启应用；3.0.9 才补齐原地停用/热恢复。
+
+## 21. 所有模块/方案索引写入必须重新签名，禁止保留旧签名
+
+- `modules.json` 与 `schemes.json` 使用 Ed25519 离线签名（`scripts/module-upload/release_signing.py`，密钥只通过环境变量 `MODULE_SIGNING_KEY` 提供）。任何读取索引的发布/修改/降级/转正/下架/上游同步流程都必须先 `verify_index`，任何写入都必须对新增或修改的模块/方案条目调用 `sign_module_entry` / `sign_scheme_entry`，再调用 `sign_index` 重新签整份索引，禁止只改内容保留旧签名。
+- 已发生事故：2026-12-28 自动发布测试版模块 `com-gamecube-shoulderunlock` 时，云端发布脚本未签名模块条目且未重签 `modules.json`，宿主校验失败并提示「模块仓库签名校验失败，已拒绝使用该索引」，导致新模块无法显示。
+- 必须签名的云端路径：`publish_module.py` 的 `publish`、`atomic_index.py` 的 `mutate_live_index` / `replace_module_entry` / `publish_admin_downgrade`、`edit_module.py`、`downgrade_module.py`、`promote_module.py`、`scripts/module-upstream/sync_upstream.py`、`temproot_admin.py`，以及临时 Root Gitee 仓库 `tools/auto_publish_scheme.py`（workflow 固定 SHA 必须指向已包含签名逻辑的版本）。
+- 所有会写索引或读取签名索引的 workflow（module-upload/edit/promote/unlist/downgrade/upstream-sync、temproot-upload/admin）必须传递 `MODULE_SIGNING_KEY: ${{ secrets.MODULE_SIGNING_KEY }}`；缺少密钥时必须报错拒绝发布，不能写回未签名索引。
+- 回归门禁：`verify_source_builder.py` 必须断言上述脚本包含签名调用、上述 workflow 传递 `MODULE_SIGNING_KEY`；发布后回读线上 `modules.json` / `schemes.json` 验证索引与条目签名通过。
