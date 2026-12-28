@@ -26,6 +26,7 @@ jobs:
       - name: 校验管理员账号并修改模块信息
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          MODULE_SIGNING_KEY: ${{ secrets.MODULE_SIGNING_KEY }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}

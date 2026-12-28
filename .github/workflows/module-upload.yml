@@ -38,6 +38,7 @@ jobs:
       - name: 自动校验并发布到测试版仓库
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          MODULE_SIGNING_KEY: ${{ secrets.MODULE_SIGNING_KEY }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}

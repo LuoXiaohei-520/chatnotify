@@ -35,6 +35,7 @@ jobs:
       - name: 检查上游并自动适配校验
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          MODULE_SIGNING_KEY: ${{ secrets.MODULE_SIGNING_KEY }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           FORCE_ID: ${{ github.event.inputs.force_id }}
