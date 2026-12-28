@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import html
 import json
 import os
@@ -32,6 +33,9 @@ MAX_CONTENT = 2000
 MAX_BODY = 64 * 1024
 MAX_IMAGES = 4
 MAX_IMAGE_URL = 1000
+MAX_IMAGE_BYTES = 12 * 1024 * 1024
+MAX_IMAGE_REDIRECTS = 6
+ANNOUNCEMENT_IMAGE_DIR = "announcement-images"
 MAX_LINE_NUMBER = 2000
 MIN_TIME = 1_700_000_000_000
 MAX_TIME = 4_102_444_800_000
@@ -61,6 +65,7 @@ CONFLICT_STATUS = (400, 404, 409, 412, 422)
 CATEGORIES = ("public", "scheduled", "festival")
 IMAGE_HOSTS = ("github.com", "gitee.com")
 IMAGE_SUFFIXES = (".githubusercontent.com", ".giteeusercontent.com")
+GITHUB_IMAGE_REDIRECT_HOSTS = {"github-production-user-asset-6210df.s3.amazonaws.com"}
 
 GITEE_TOKEN = os.environ.get("GITEE_TOKEN", "").strip()
 GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "").strip()
@@ -128,7 +133,7 @@ def sanitize_content(raw: str) -> str:
     return "\n".join(line.rstrip() for line in cleaned.split("\n")).strip()
 
 
-def valid_image_url(raw: Any) -> bool:
+def valid_image_url(raw: Any, *, redirect: bool = False) -> bool:
     if not isinstance(raw, str):
         return False
     url = raw.strip()
@@ -144,9 +149,58 @@ def valid_image_url(raw: Any) -> bool:
         return False
     if host in IMAGE_HOSTS:
         allowed = True
+    elif redirect and host in GITHUB_IMAGE_REDIRECT_HOSTS:
+        allowed = True
     else:
         allowed = any(host.endswith(suffix) and len(host) > len(suffix) for suffix in IMAGE_SUFFIXES)
     return allowed and parsed.path not in ("", "/") and parsed.fragment == ""
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: Any, headers: Any, newurl: str) -> None:
+        return None
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+
+
+def fetch_announcement_image(url: str) -> tuple[bytes, str]:
+    if not valid_image_url(url):
+        raise AdminError("公告图片链接无效")
+    current = url.strip()
+    for hop in range(MAX_IMAGE_REDIRECTS + 1):
+        if hop > 0 and not valid_image_url(current, redirect=True):
+            raise AdminError("公告图片重定向地址不受信任")
+        request = urllib.request.Request(current, headers={"User-Agent": "chatnotify-announcement-bot"})
+        try:
+            with _NO_REDIRECT_OPENER.open(request, timeout=TIMEOUT) as response:
+                status = response.status
+                location = response.headers.get("Location")
+                data = response.read(MAX_IMAGE_BYTES + 1) if status == 200 else b""
+        except urllib.error.HTTPError as exc:
+            status = exc.code
+            location = exc.headers.get("Location") if exc.headers else None
+            exc.close()
+            data = b""
+        if status in (301, 302, 303, 307, 308):
+            if not location or hop >= MAX_IMAGE_REDIRECTS:
+                raise AdminError("公告图片重定向次数过多")
+            current = urllib.parse.urljoin(current, location)
+            continue
+        if status != 200:
+            raise AdminError(f"公告图片下载失败（HTTP {status}）")
+        if len(data) > MAX_IMAGE_BYTES:
+            raise AdminError("公告图片超过 12MB 上限")
+        if data.startswith(b"\xff\xd8\xff"):
+            return data, ".jpg"
+        if data.startswith(b"\x89PNG\r\n\x1a\n"):
+            return data, ".png"
+        if data[:6] in (b"GIF87a", b"GIF89a"):
+            return data, ".gif"
+        if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            return data, ".webp"
+        raise AdminError("公告图片格式不支持")
+    raise AdminError("公告图片重定向次数过多")
 
 
 def parse_body_sections(body: str) -> dict[str, str]:
@@ -542,10 +596,17 @@ def apply_delete(store: dict[str, Any], ident: str) -> bool:
     return removed
 
 
-def gitee_request(method: str, *, params: dict[str, Any] | None = None, payload: dict[str, Any] | None = None) -> HttpResponse:
+def gitee_contents_request(
+    method: str,
+    path: str,
+    *,
+    params: dict[str, Any] | None = None,
+    payload: dict[str, Any] | None = None,
+) -> HttpResponse:
     if not GITEE_TOKEN:
         raise AdminError("服务端未配置 GITEE_TOKEN")
-    url = f"{GITEE_API}/repos/{GITEE_OWNER}/{GITEE_REPO}/contents/{ANNOUNCEMENTS_PATH}"
+    safe_path = urllib.parse.quote(path, safe="/")
+    url = f"{GITEE_API}/repos/{GITEE_OWNER}/{GITEE_REPO}/contents/{safe_path}"
     if params:
         url = f"{url}?{urllib.parse.urlencode(params)}"
     return http_request(
@@ -554,6 +615,52 @@ def gitee_request(method: str, *, params: dict[str, Any] | None = None, payload:
         {"Authorization": f"Bearer {GITEE_TOKEN}", "Accept": "application/json"},
         payload,
     )
+
+
+def gitee_request(method: str, *, params: dict[str, Any] | None = None, payload: dict[str, Any] | None = None) -> HttpResponse:
+    return gitee_contents_request(method, ANNOUNCEMENTS_PATH, params=params, payload=payload)
+
+
+def mirror_announcement_image(url: str) -> str:
+    value = url.strip()
+    host = (urllib.parse.urlsplit(value).hostname or "").lower().rstrip(".")
+    if host == "gitee.com" or (host.endswith(".giteeusercontent.com") and len(host) > len(".giteeusercontent.com")):
+        return value
+    data, ext = fetch_announcement_image(value)
+    digest = hashlib.sha256(data).hexdigest()[:32]
+    path = f"{ANNOUNCEMENT_IMAGE_DIR}/{digest}{ext}"
+    existing = gitee_contents_request("GET", path, params={"ref": GITEE_BRANCH})
+    meta = response_json(existing) if existing.status_code == 200 else None
+    if not isinstance(meta, dict) or not meta.get("sha"):
+        created = gitee_contents_request(
+            "POST",
+            path,
+            payload={
+                "content": base64.b64encode(data).decode("ascii"),
+                "message": f"chore: 上传公告图片 {digest[:12]}",
+                "branch": GITEE_BRANCH,
+            },
+        )
+        if created.status_code not in (200, 201):
+            raise AdminError(f"公告图片上传失败（HTTP {created.status_code}）")
+    if not GITEE_TOKEN:
+        raise AdminError("服务端未配置 GITEE_TOKEN")
+    commits_url = (
+        f"{GITEE_API}/repos/{GITEE_OWNER}/{GITEE_REPO}/commits?"
+        + urllib.parse.urlencode({"sha": GITEE_BRANCH, "path": path, "per_page": 1})
+    )
+    commits = http_request(
+        "GET",
+        commits_url,
+        {"Authorization": f"Bearer {GITEE_TOKEN}", "Accept": "application/json"},
+    )
+    if commits.status_code != 200:
+        raise AdminError(f"读取公告图片版本失败（HTTP {commits.status_code}）")
+    items = response_json(commits)
+    commit = items[0].get("sha") if isinstance(items, list) and items and isinstance(items[0], dict) else ""
+    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise AdminError("读取公告图片版本失败：缺少提交编号")
+    return f"https://gitee.com/{GITEE_OWNER}/{GITEE_REPO}/raw/{commit}/{path}"
 
 
 def read_store() -> tuple[dict[str, Any], str | None]:
@@ -855,6 +962,11 @@ def run() -> int:
         if mode == "publish":
             now_ms = int(time.time() * 1000)
             payload = parse_publish_body(ISSUE_BODY, now_ms)
+            if payload["images"]:
+                payload["images"] = [
+                    {"url": mirror_announcement_image(item["url"]), "afterLine": item["afterLine"]}
+                    for item in payload["images"]
+                ]
 
             def publish(store: dict[str, Any]) -> tuple[str, bool, int]:
                 return apply_publish(store, payload, issue_number, now_ms)
