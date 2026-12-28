@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   manage:
-    if: github.event.issue.state == 'open' && (startsWith(github.event.issue.title, '[发布公告]') || startsWith(github.event.issue.title, '[删除公告]'))
+    if: github.event.issue.state == 'open' && github.event.issue.user.id == 364814996 && github.event.sender.id == 364814996 && (startsWith(github.event.issue.title, '[发布公告]') || startsWith(github.event.issue.title, '[删除公告]'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
