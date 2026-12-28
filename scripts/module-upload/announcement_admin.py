@@ -27,6 +27,7 @@ GITHUB_API = "https://api.github.com"
 TIMEOUT = 45
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_ANNOUNCEMENTS = 200
+MAX_PINNED = 3
 MAX_CONTENT = 2000
 MAX_BODY = 64 * 1024
 MAX_IMAGES = 4
@@ -45,6 +46,7 @@ SECTION_RE = re.compile(r"(?m)^###[ \t]*(" + "|".join(KNOWN_SECTIONS) + r")[ \t]
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{7,47}$")
 DELETE_TITLE_RE = re.compile(r"^\[删除公告\]\s+([a-z0-9][a-z0-9_-]{7,47})\s*$")
 UNPIN_TITLE_RE = re.compile(r"^\[取消置顶\]\s+([a-z0-9][a-z0-9_-]{7,47})\s*$")
+PIN_TITLE_RE = re.compile(r"^\[置顶公告\]\s+([a-z0-9][a-z0-9_-]{7,47})\s*$")
 PUBLISH_TITLE_RE = re.compile(r"^\[发布公告\]")
 PIN_COMMAND = "-请置顶"
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -448,6 +450,8 @@ def apply_publish(
         (item for item in announcements + pending if item.get("issueNumber") == issue_number),
         None,
     )
+    if pinned:
+        ensure_pin_capacity(store, existing.get("id") if existing is not None else None)
     target_list = pending if (category == "scheduled" and published_at > now_ms) else announcements
     if existing is not None:
         ident = existing["id"]
@@ -485,6 +489,35 @@ def apply_publish(
     target_list.append(entry)
     normalize_store(store)
     return ident, True, published_at
+
+
+def ensure_pin_capacity(store: dict[str, Any], exclude_id: str | None = None) -> None:
+    pinned = sum(
+        1
+        for key in ("announcements", "pending")
+        for item in store[key]
+        if item.get("pinned") and item.get("id") != exclude_id
+    )
+    if pinned >= MAX_PINNED:
+        raise AdminError(f"最多置顶 {MAX_PINNED} 条公告")
+
+
+def apply_pin(store: dict[str, Any], ident: str, now_ms: int) -> bool:
+    for item in store["announcements"]:
+        if item.get("id") != ident:
+            continue
+        if item.get("category") != "public":
+            raise AdminError("只能置顶公开公告")
+        if item.get("publishedAt", 0) > now_ms:
+            raise AdminError("公告尚未发布")
+        if item.get("pinned"):
+            raise AdminError("公告已置顶")
+        ensure_pin_capacity(store)
+        item["pinned"] = True
+        return True
+    if any(item.get("id") == ident for item in store["pending"]):
+        raise AdminError("只能置顶已发布的公开公告")
+    raise AdminError("公告不存在或已删除")
 
 
 def apply_unpin(store: dict[str, Any], ident: str) -> bool:
@@ -804,6 +837,9 @@ def run() -> int:
     elif UNPIN_TITLE_RE.fullmatch(ISSUE_TITLE):
         mode = "unpin"
         target_id = UNPIN_TITLE_RE.fullmatch(ISSUE_TITLE).group(1)
+    elif PIN_TITLE_RE.fullmatch(ISSUE_TITLE):
+        mode = "pin"
+        target_id = PIN_TITLE_RE.fullmatch(ISSUE_TITLE).group(1)
     else:
         comment("标题格式无效，未执行任何操作。")
         return 1
@@ -829,6 +865,17 @@ def run() -> int:
                 comment(f"定时发布成功{pin_note}：公告编号 `{ident}`，将于 {format_cst(publish_at)} 发布。")
             else:
                 comment(f"{'发布' if created else '更新'}成功{pin_note}：公告编号 `{ident}`。")
+            close_issue("completed")
+            return 0
+
+        if mode == "pin":
+            now_ms = int(time.time() * 1000)
+
+            def pin(store: dict[str, Any]) -> bool:
+                return apply_pin(store, target_id, now_ms)
+
+            mutate_store(pin)
+            comment(f"置顶成功：公告编号 `{target_id}`。")
             close_issue("completed")
             return 0
 
