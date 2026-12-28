@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""公告云端管理：仅管理员 GitHub 数字 ID 发布或删除，写入 Gitee 公告索引。"""
+"""公告云端管理：管理员发布/定时发布/删除公告，以及定时同步节日节气祝福。"""
 
 from __future__ import annotations
 
@@ -27,13 +27,31 @@ TIMEOUT = 45
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_ANNOUNCEMENTS = 200
 MAX_CONTENT = 2000
+MAX_BODY = 64 * 1024
+MAX_IMAGES = 4
+MAX_IMAGE_URL = 1000
+MAX_LINE_NUMBER = 2000
 MIN_TIME = 1_700_000_000_000
 MAX_TIME = 4_102_444_800_000
+TZ = timezone(timedelta(hours=8))
+FESTIVAL_HOUR = 8
+FESTIVAL_LOOKAHEAD_DAYS = 30
+CALENDAR_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "announcement_festivals.json")
+MAX_CALENDAR_BYTES = 256 * 1024
+MAX_CALENDAR_EVENTS = 2000
+KNOWN_SECTIONS = ("公告类型", "公告内容", "定时日期", "定时时间", "图片插入")
+SECTION_RE = re.compile(r"(?m)^###[ \t]*(" + "|".join(KNOWN_SECTIONS) + r")[ \t]*$")
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{7,47}$")
 DELETE_TITLE_RE = re.compile(r"^\[删除公告\]\s+([a-z0-9][a-z0-9_-]{7,47})\s*$")
 PUBLISH_TITLE_RE = re.compile(r"^\[发布公告\]")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+TIME_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+INLINE_IMAGE_RE = re.compile(r"^!\[[^\]]*\]\((https://[^\s)]+)\)$")
 CONFLICT_STATUS = (400, 404, 409, 412, 422)
+CATEGORIES = ("public", "scheduled", "festival")
+IMAGE_HOSTS = ("github.com", "gitee.com")
+IMAGE_SUFFIXES = (".githubusercontent.com", ".giteeusercontent.com")
 
 GITEE_TOKEN = os.environ.get("GITEE_TOKEN", "").strip()
 GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "").strip()
@@ -101,21 +119,163 @@ def sanitize_content(raw: str) -> str:
     return "\n".join(line.rstrip() for line in cleaned.split("\n")).strip()
 
 
-def parse_publish_body(body: str) -> str:
+def valid_image_url(raw: Any) -> bool:
+    if not isinstance(raw, str):
+        return False
+    url = raw.strip()
+    if not url or len(url) > MAX_IMAGE_URL or any(ch.isspace() or ord(ch) < 32 for ch in url):
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        host = (parsed.hostname or "").lower().rstrip(".")
+        port = parsed.port
+    except ValueError:
+        return False
+    if parsed.scheme != "https" or not host or parsed.username or parsed.password or port not in (None, 443):
+        return False
+    if host in IMAGE_HOSTS:
+        allowed = True
+    else:
+        allowed = any(host.endswith(suffix) and len(host) > len(suffix) for suffix in IMAGE_SUFFIXES)
+    return allowed and parsed.path not in ("", "/") and parsed.fragment == ""
+
+
+def parse_body_sections(body: str) -> dict[str, str]:
+    if len(body) > MAX_BODY:
+        raise AdminError("公告表单内容过长")
     normalized = body.replace("\r\n", "\n").replace("\r", "\n")
-    matches = list(re.finditer(r"(?m)^###[ \t]*公告内容[ \t]*$", normalized))
-    if not matches:
-        raise AdminError("公告表单格式无效：缺少「公告内容」")
-    match = matches[0]
-    content = normalized[match.end():].strip("\n")
-    if content.strip() == "_No response_":
-        content = ""
-    content = sanitize_content(content)
+    matches = list(SECTION_RE.finditer(normalized))
+    sections: dict[str, str] = {}
+    for index, match in enumerate(matches):
+        name = match.group(1)
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(normalized)
+        if name not in sections:
+            sections[name] = normalized[match.end():end].strip("\n")
+    return sections
+
+
+def parse_inline_images(raw_content: str) -> tuple[str, list[dict[str, Any]]]:
+    normalized = raw_content.replace("\r\n", "\n").replace("\r", "\n")
+    tokens: list[tuple[str, str]] = []
+    for raw_line in normalized.split("\n"):
+        line = raw_line.rstrip()
+        match = INLINE_IMAGE_RE.fullmatch(line.strip())
+        if match:
+            tokens.append(("image", match.group(1).strip()))
+        else:
+            tokens.append(("text", line))
+    while tokens and tokens[0][0] == "text" and not tokens[0][1].strip():
+        tokens.pop(0)
+    while tokens and tokens[-1][0] == "text" and not tokens[-1][1].strip():
+        tokens.pop()
+    text_lines: list[str] = []
+    images: list[dict[str, Any]] = []
+    for kind, value in tokens:
+        if kind == "image":
+            if not valid_image_url(value):
+                raise AdminError("公告图片链接无效，仅支持 GitHub 或 Gitee 的 https 图片链接")
+            images.append({"url": value, "afterLine": len(text_lines)})
+        else:
+            text_lines.append(value)
+    content = sanitize_content("\n".join(text_lines))
     if not content:
         raise AdminError("公告内容不能为空")
     if len(content) > MAX_CONTENT:
         raise AdminError(f"公告内容不能超过 {MAX_CONTENT} 字")
-    return content
+    return content, images
+
+
+def parse_explicit_images(raw_images: str, line_count: int) -> list[dict[str, Any]]:
+    text = raw_images.replace("\r\n", "\n").replace("\r", "\n")
+    if text.strip() in ("", "_No response_"):
+        return []
+    images: list[dict[str, Any]] = []
+    for raw_line in text.split("\n"):
+        line = raw_line.strip()
+        if not line:
+            continue
+        if "|" not in line:
+            raise AdminError("图片插入格式无效：每行填写「图片链接 | 行号」")
+        url, raw_number = line.rsplit("|", 1)
+        url = url.strip()
+        raw_number = raw_number.strip()
+        if not valid_image_url(url):
+            raise AdminError("公告图片链接无效，仅支持 GitHub 或 Gitee 的 https 图片链接")
+        if not raw_number.isdigit():
+            raise AdminError("图片插入行号格式无效：请填写不小于 0 的整数")
+        after_line = int(raw_number)
+        if after_line > MAX_LINE_NUMBER:
+            raise AdminError("图片插入行号过大")
+        if after_line > line_count:
+            raise AdminError(f"图片插入行号超过公告行数（当前共 {line_count} 行）")
+        images.append({"url": url, "afterLine": after_line})
+    return images
+
+
+def parse_publish_body(body: str, now_ms: int) -> dict[str, Any]:
+    sections = parse_body_sections(body)
+    category_text = sections.get("公告类型", "").strip()
+    if category_text in ("", "公开公告", "公开"):
+        category = "public"
+    elif category_text in ("定时公告", "定时"):
+        category = "scheduled"
+    else:
+        raise AdminError("公告类型无效")
+
+    raw_content = sections.get("公告内容", "")
+    if raw_content.strip() == "_No response_":
+        raw_content = ""
+    content, images = parse_inline_images(raw_content)
+    line_count = content.count("\n") + 1
+    images.extend(parse_explicit_images(sections.get("图片插入", ""), line_count))
+    if len(images) > MAX_IMAGES:
+        raise AdminError(f"每条公告最多插入 {MAX_IMAGES} 张图片")
+    images.sort(key=lambda item: item["afterLine"])
+
+    publish_at = now_ms
+    if category == "scheduled":
+        date_text = sections.get("定时日期", "").strip()
+        time_text = sections.get("定时时间", "").strip()
+        if not DATE_RE.fullmatch(date_text):
+            raise AdminError("定时日期格式应为 年-月-日，例如 2026-12-31")
+        if not TIME_RE.fullmatch(time_text):
+            raise AdminError("定时时间格式应为 时:分，例如 20:00")
+        try:
+            target = datetime.strptime(f"{date_text} {time_text}", "%Y-%m-%d %H:%M").replace(tzinfo=TZ)
+        except ValueError as exc:
+            raise AdminError("定时日期或时间无效") from exc
+        publish_at = int(target.timestamp() * 1000)
+        if publish_at <= now_ms:
+            raise AdminError("定时发布时间必须晚于当前时间")
+        if publish_at < MIN_TIME or publish_at > MAX_TIME:
+            raise AdminError("定时发布时间超出范围")
+
+    return {
+        "content": content,
+        "category": category,
+        "published_at": publish_at,
+        "images": images,
+    }
+
+
+def validate_images(raw_images: Any) -> list[dict[str, Any]]:
+    if raw_images is None:
+        return []
+    if not isinstance(raw_images, list) or len(raw_images) > MAX_IMAGES:
+        raise AdminError("线上公告索引存在无效图片列表")
+    result: list[dict[str, Any]] = []
+    for item in raw_images:
+        if not isinstance(item, dict):
+            raise AdminError("线上公告索引存在无效图片")
+        url = item.get("url")
+        after_line = item.get("afterLine")
+        if not valid_image_url(url):
+            raise AdminError("线上公告索引存在无效图片链接")
+        if isinstance(after_line, bool) or not isinstance(after_line, int) or not (0 <= after_line <= MAX_LINE_NUMBER):
+            raise AdminError("线上公告索引存在无效图片行号")
+        result.append({"url": url.strip(), "afterLine": after_line})
+    result.sort(key=lambda item: item["afterLine"])
+    return result
 
 
 def validate_entry(item: Any) -> dict[str, Any]:
@@ -133,19 +293,22 @@ def validate_entry(item: Any) -> dict[str, Any]:
         raise AdminError("线上公告索引存在空公告或超长公告")
     if isinstance(published_at, bool) or not isinstance(published_at, int) or not (MIN_TIME <= published_at <= MAX_TIME):
         raise AdminError("线上公告索引存在无效时间")
+    category = item.get("category", "public")
+    if not isinstance(category, str) or category not in CATEGORIES:
+        raise AdminError("线上公告索引存在无效分类")
+    images = validate_images(item.get("images"))
     issue_number = item.get("issueNumber")
     if issue_number is not None and (isinstance(issue_number, bool) or not isinstance(issue_number, int) or issue_number <= 0):
         raise AdminError("线上公告索引存在无效来源编号")
-    clean = {
+    clean: dict[str, Any] = {
         "id": ident,
         "content": content,
         "publishedAt": published_at,
+        "publishedDate": datetime.fromtimestamp(published_at / 1000, TZ).strftime("%Y-%m-%d"),
+        "category": category,
     }
-    published_date = item.get("publishedDate")
-    if isinstance(published_date, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", published_date):
-        clean["publishedDate"] = published_date
-    else:
-        clean["publishedDate"] = datetime.fromtimestamp(published_at / 1000, timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+    if images:
+        clean["images"] = images
     if issue_number is not None:
         clean["issueNumber"] = issue_number
     return clean
@@ -169,34 +332,44 @@ def parse_store(text: str) -> dict[str, Any]:
 
 def apply_publish(
     store: dict[str, Any],
-    content: str,
+    payload: dict[str, Any],
     issue_number: int,
     now_ms: int,
-) -> tuple[str, bool]:
-    content = sanitize_content(content)
-    if not content or len(content) > MAX_CONTENT:
-        raise AdminError("公告内容无效")
+) -> tuple[str, bool, int]:
+    content = payload["content"]
+    category = payload["category"]
+    images = payload["images"]
+    published_at = payload["published_at"] if category == "scheduled" else now_ms
     announcements = store["announcements"]
     existing = next((item for item in announcements if item.get("issueNumber") == issue_number), None)
     if existing is not None:
         existing["content"] = content
-        return existing["id"], False
-    published_at = max(min(now_ms, MAX_TIME), MIN_TIME)
+        existing["category"] = category
+        existing["publishedAt"] = published_at
+        existing["publishedDate"] = datetime.fromtimestamp(published_at / 1000, TZ).strftime("%Y-%m-%d")
+        if images:
+            existing["images"] = images
+        else:
+            existing.pop("images", None)
+        announcements.sort(key=lambda item: item.get("publishedAt", 0), reverse=True)
+        return existing["id"], False, published_at
     ident = f"ann_{published_at}_{secrets.token_hex(3)}"
     while any(item.get("id") == ident for item in announcements):
         ident = f"ann_{published_at}_{secrets.token_hex(3)}"
-    announcements.append(
-        {
-            "id": ident,
-            "content": content,
-            "publishedAt": published_at,
-            "publishedDate": datetime.fromtimestamp(published_at / 1000, timezone(timedelta(hours=8))).strftime("%Y-%m-%d"),
-            "issueNumber": issue_number,
-        }
-    )
+    entry: dict[str, Any] = {
+        "id": ident,
+        "content": content,
+        "publishedAt": published_at,
+        "publishedDate": datetime.fromtimestamp(published_at / 1000, TZ).strftime("%Y-%m-%d"),
+        "category": category,
+        "issueNumber": issue_number,
+    }
+    if images:
+        entry["images"] = images
+    announcements.append(entry)
     announcements.sort(key=lambda item: item.get("publishedAt", 0), reverse=True)
     del announcements[MAX_ANNOUNCEMENTS:]
-    return ident, True
+    return ident, True, published_at
 
 
 def apply_delete(store: dict[str, Any], ident: str) -> bool:
@@ -313,6 +486,163 @@ def is_admin() -> bool:
     return ISSUE_AUTHOR_ID == OWNER_ID and ACTOR_ID == OWNER_ID
 
 
+def format_cst(timestamp_ms: int) -> str:
+    return datetime.fromtimestamp(timestamp_ms / 1000, TZ).strftime("%Y-%m-%d %H:%M")
+
+
+def load_festival_calendar() -> list[dict[str, str]]:
+    try:
+        if os.path.getsize(CALENDAR_PATH) > MAX_CALENDAR_BYTES:
+            raise AdminError("节日节气日历文件过大")
+        with open(CALENDAR_PATH, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except AdminError:
+        raise
+    except Exception as exc:
+        raise AdminError("读取节日节气日历失败") from exc
+    if not isinstance(data, list) or len(data) > MAX_CALENDAR_EVENTS:
+        raise AdminError("节日节气日历结构无效")
+    events: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in data:
+        if not isinstance(item, dict):
+            raise AdminError("节日节气日历条目无效")
+        date_text = item.get("date")
+        name = item.get("name")
+        ident = item.get("id")
+        if not isinstance(date_text, str) or not DATE_RE.fullmatch(date_text):
+            raise AdminError("节日节气日历日期无效")
+        try:
+            parsed_date = datetime.strptime(date_text, "%Y-%m-%d").date()
+        except ValueError as exc:
+            raise AdminError("节日节气日历日期无效") from exc
+        if parsed_date.isoformat() != date_text:
+            raise AdminError("节日节气日历日期无效")
+        if not isinstance(name, str) or not name.strip() or len(name) > 12 or any(ord(ch) < 32 for ch in name):
+            raise AdminError("节日节气名称无效")
+        if not isinstance(ident, str) or not ID_RE.fullmatch(ident) or not ident.startswith("festival_") or ident in seen:
+            raise AdminError("节日节气编号无效")
+        seen.add(ident)
+        events.append({"date": date_text, "name": name.strip(), "id": ident})
+    events.sort(key=lambda item: (item["date"], item["id"]))
+    return events
+
+
+WISHES = {
+    "立春": "东风解冻，草木初萌",
+    "雨水": "春雨润物，万物生长",
+    "惊蛰": "春雷初响，生机萌动",
+    "春分": "昼夜均分，春色正好",
+    "清明": "天清地明，追思怀远",
+    "谷雨": "雨生百谷，春意正浓",
+    "立夏": "万物并秀，夏日初长",
+    "小满": "麦穗渐满，岁月安然",
+    "芒种": "有收有种，忙碌充实",
+    "夏至": "白昼最长，盛夏启幕",
+    "小暑": "荷风送香，暑意渐浓",
+    "大暑": "盛夏正浓，静享清凉",
+    "立秋": "凉风有信，一叶知秋",
+    "处暑": "暑气渐退，秋意初现",
+    "白露": "露白秋凉，岁月静好",
+    "秋分": "昼夜平分，秋色宜人",
+    "寒露": "露染秋色，添衣保暖",
+    "霜降": "秋深霜重，收获满满",
+    "立冬": "冬意初来，万物收藏",
+    "小雪": "初雪轻落，岁月温柔",
+    "大雪": "瑞雪纷飞，静候丰年",
+    "冬至": "冬至阳生，温暖团圆",
+    "小寒": "岁寒情暖，静待春来",
+    "大寒": "寒尽春生，新年将至",
+    "元旦": "新岁启封，万象更新",
+    "除夕": "灯火围炉，辞旧迎新",
+    "春节": "新春纳福，阖家团圆",
+    "元宵节": "花灯映月，元宵团圆",
+    "龙抬头": "春龙抬头，鸿运当头",
+    "妇女节": "芳华自在，温柔坚定",
+    "植树节": "播撒新绿，共赴春光",
+    "劳动节": "辛勤耕耘，收获美好",
+    "青年节": "青春正好，逐光而行",
+    "母亲节": "感恩母爱，岁岁安康",
+    "儿童节": "童心未泯，快乐常在",
+    "父亲节": "感恩父爱，平安顺遂",
+    "端午节": "粽香情浓，端午安康",
+    "七夕节": "星河为证，所爱长久",
+    "教师节": "桃李芬芳，师恩难忘",
+    "中秋节": "月满人圆，中秋快乐",
+    "国庆节": "山河锦绣，国泰民安",
+    "重阳节": "登高望远，岁岁重阳",
+    "腊八节": "粥暖人心，年味渐浓",
+    "小年": "小年纳福，喜乐迎春",
+}
+
+
+def festival_content(name: str) -> str:
+    wish = WISHES.get(name, "好时节如约而至，愿你顺心如意")
+    text = f"{name}到了，{wish}。\n愿你三餐有味、四季安康，所念皆如愿，所行皆坦途。"
+    if len(text) <= 20:
+        text += "愿每一天都有好心情。"
+    if len(text) > MAX_CONTENT:
+        raise AdminError("节日节气祝福内容过长")
+    return text
+
+
+def run_festival_sync() -> int:
+    today = datetime.now(TZ).date()
+    horizon = today + timedelta(days=FESTIVAL_LOOKAHEAD_DAYS)
+    events = [
+        event
+        for event in load_festival_calendar()
+        if today <= datetime.strptime(event["date"], "%Y-%m-%d").date() <= horizon
+    ]
+    if not events:
+        print("没有需要添加的节日节气公告")
+        return 0
+    last_error: AdminError | None = None
+    for attempt in range(5):
+        store, sha = read_store()
+        existing = {item["id"] for item in store["announcements"]}
+        added: list[str] = []
+        for event in events:
+            ident = event["id"]
+            if ident in existing:
+                continue
+            target = datetime.strptime(event["date"], "%Y-%m-%d").replace(
+                hour=FESTIVAL_HOUR,
+                minute=0,
+                second=0,
+                microsecond=0,
+                tzinfo=TZ,
+            )
+            timestamp = int(target.timestamp() * 1000)
+            entry = validate_entry(
+                {
+                    "id": ident,
+                    "content": festival_content(event["name"]),
+                    "publishedAt": timestamp,
+                    "publishedDate": event["date"],
+                    "category": "festival",
+                }
+            )
+            store["announcements"].append(entry)
+            existing.add(ident)
+            added.append(ident)
+        if not added:
+            print("节日节气公告已是最新")
+            return 0
+        store["announcements"].sort(key=lambda item: item.get("publishedAt", 0), reverse=True)
+        del store["announcements"][MAX_ANNOUNCEMENTS:]
+        response = write_store(store, sha, "chore: 添加节日节气祝福")
+        if response.status_code in (200, 201):
+            print(f"已添加 {len(added)} 条节日节气公告")
+            return 0
+        if response.status_code in CONFLICT_STATUS:
+            last_error = AdminError(f"写入公告索引冲突（HTTP {response.status_code}），请稍后重试")
+            time.sleep(0.3 + attempt * 0.3)
+            continue
+        raise AdminError(f"写入公告索引失败（HTTP {response.status_code}）")
+    raise last_error or AdminError("写入公告索引失败：多次冲突")
+
+
 def run() -> int:
     if not ISSUE_NUMBER.isdigit():
         return 1
@@ -335,13 +665,17 @@ def run() -> int:
     issue_number = int(ISSUE_NUMBER)
     try:
         if mode == "publish":
-            content = parse_publish_body(ISSUE_BODY)
+            now_ms = int(time.time() * 1000)
+            payload = parse_publish_body(ISSUE_BODY, now_ms)
 
-            def publish(store: dict[str, Any]) -> tuple[str, bool]:
-                return apply_publish(store, content, issue_number, int(time.time() * 1000))
+            def publish(store: dict[str, Any]) -> tuple[str, bool, int]:
+                return apply_publish(store, payload, issue_number, now_ms)
 
-            ident, created = mutate_store(publish)
-            comment(f"{'发布' if created else '更新'}成功：公告编号 `{ident}`。")
+            ident, created, publish_at = mutate_store(publish)
+            if payload["category"] == "scheduled":
+                comment(f"定时发布成功：公告编号 `{ident}`，将于 {format_cst(publish_at)} 发布。")
+            else:
+                comment(f"{'发布' if created else '更新'}成功：公告编号 `{ident}`。")
             close_issue("completed")
             return 0
 
@@ -365,4 +699,10 @@ def run() -> int:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--festival-sync"]:
+        try:
+            sys.exit(run_festival_sync())
+        except AdminError as exc:
+            print(f"处理失败：{redact(exc).strip() or type(exc).__name__}", file=sys.stderr)
+            sys.exit(1)
     sys.exit(run())
