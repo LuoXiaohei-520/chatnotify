@@ -135,7 +135,7 @@
 ## 19. 更新权限只认原上传者/维护者，原始开源模块与漏洞方案开发者无法更新
 
 - 现象/根因：模块更新和临时 Root 方案更新只校验 `uploaderId` 与显式 `maintainers[].id`，已绑定 `upstreamUrl` 的原始开源模块作者（如上游 GitHub 仓库所有者）以及临时 Root 方案 `openSource` 中原始漏洞仓库开发者无法提交更新，甚至会被「无权更新」驳回；开源仓库所有者登录名若直接按文本比较还可能受改名/重名影响。
-- 修复：模块与方案索引新增不可变 `developers[].id/login` 身份，分别从线上已有条目的 `upstreamUrl`、`openSource` GitHub 仓库所有者解析并持久化；模块更新、方案更新、模块转正都按上传者/维护者/原始开发者/管理员的数字 ID 集合鉴权，开发者提交更新仍保留原上传者与维护者身份，不允许表单或模块包自填 `developers`，查重豁免仍只认原上传者与显式维护者；App「云端上传更新管理」同步读取 `developers` 与上游/开源链接中的 GitHub 用户名用于展示筛选（仅展示，不作为鉴权边界）。
+- 修复：模块与方案索引新增不可变 `developers[].id/login` 身份，分别从线上已有条目的 `upstreamUrl`、`openSource` GitHub 仓库所有者解析并持久化；模块更新、方案更新都按上传者/维护者/原始开发者/管理员的数字 ID 集合鉴权；正式版转正只允许站点管理员本人（Issue 作者与操作者均为管理员数字 ID）发起，模块上传者、维护者、原始开发者不能绕过管理员直接转正，开发者提交更新仍保留原上传者与维护者身份，不允许表单或模块包自填 `developers`，查重豁免仍只认原上传者与显式维护者；App「云端上传更新管理」同步读取 `developers` 与上游/开源链接中的 GitHub 用户名用于展示筛选（仅展示，不作为鉴权边界）。
 - 回归门禁：`verify_source_builder.py` 与本地对抗测试覆盖开发者 ID 放行、普通陌生账号拒绝、管理员放行、严格版本门禁对开发者同样生效、跨通道合并 `developers`、表单自填 `developers` 被清除；方案侧覆盖 `openSource` 解析开发者、旧方案无 `developers` 时回退解析、更新保留原上传者与开发者；发布后回读线上 `modules.json` / `schemes.json` 确认旧条目已补齐 `developers`。
 
 ## 20. LiquidTab 3.0.8 热切换是半成品：关闭后卡死、重开不恢复、单应用开关不生效
@@ -151,3 +151,10 @@
 - 根因：`publish_module.py` 的 `build_source_package` 只按后缀收集源码，把 `stub_src` 里的编译期桩也当普通源码编译并打进 `classes.dex`；模块加载时同名的桩类遮蔽真实 `vivo.util.FtInputFilterUtil`，其 `setInputFilter` 恒返回 `false`、`InputFilterListener.dispatchInputEvent` 为空实现，导致 `FilterTouchInjector` 过滤器不可用。
 - 修复：`build_source_package` 新增 `is_compile_only_source` 分离桩类源码（目录白名单或 `Compile-only stub`/`仅用于编译` 标记），桩类单独编译成 `compile-only-stub.jar`，仅作为 javac/kotlinc classpath 与 D8 `--lib`，不进入主 `classes.jar` 和 DEX；构建后用 `dex_defined_class_descriptors` 对比 DEX `class_defs`，发现桩类泄漏直接抛出 `PublishError`。`com-gamecube-shoulderunlock` 用修复后的构建器重新打包为 1.12（13），线上索引、模块包、source、版本列表同步更新并回读校验：DEX 53 个类，不含 `Lvivo/util/FtInputFilterUtil;` 定义，主代码保留对真实框架类的引用。
 - 回归门禁：`verify_source_builder.py` 的 `check_compile_only_stub_excluded` 必须构建含 `stub_src/vivo/util/FtInputFilterUtil.java` 的源码包，断言主入口类与适配器存在、桩类及内部类不在 DEX `class_defs`、主代码仍引用外部真实类；AGENTS.md、copilot-instructions.md、本文必须保留本规则。之后凡上传源码包，必须先核对 DEX 类定义与桩类排除结果，禁止只凭构建成功或压缩包上传成功就发布。
+
+
+## 22. 云端与宿主安全加固：Token、权限、隔离、SSRF 与供应链
+
+- 现象/根因：云端仍有 Gitee Token 放在 URL 查询参数、异常未脱敏导致可泄露到公开 Issue 评论；`publish()` 只在查重阶段做更新鉴权、重复检测索引未验签、管理员 `/通过` 后重新拉取实时 Issue 造成 TOCTOU；上游自动同步直接解压未限额压缩包且子进程继承签名密钥/Token、发布前未跑恶意代码检测，开发者/上传者可发起正式版转正绕过管理员审核；issue-triggered workflow 持有 contents: write 且 Kotlin 工具下载无校验；公告图片下载未固定 IP，存在 DNS 重绑定 SSRF 风险。宿主 707 白名单通知 Hook 任意应用可写（708 已加宿主包名与通知 ID 校验）；扩展模块 `PluginContext.hostClassLoader()` 及父加载器回退可绕过原始字符串扫描访问宿主内部类；`SuperXAllUnlock` 使用硬编码 AES key/IV，临时 DEX 直接写到 `/data/local/tmp`。
+- 修复：所有 Gitee API 改用 `Authorization: Bearer` 请求头，禁止 URL 查询参数携带 token；异常/Issue 评论/日志统一走 `security_utils.redact_secrets` / `safe_exception_text`；`promote_module.py` 的转正入口与转正函数均强制管理员双重数字 ID，宿主测试版详情页只对管理员显示转正入口；`publish()` 对已有模块增加二次更新鉴权；查重、下架回读、降级历史、修改表单模板同步的索引全部验签；`load_issue_context` 与 `github_owner_decision` 优先使用 `GITHUB_EVENT_PATH` 事件快照，不再回查实时 Issue body；构建/适配器/git 子进程使用最小环境变量集合；workflow 拆分低权限发布 job 与独立 `sync-templates` job（后者才需要 contents: write），Kotlin 编译器固定 SHA256，requests 固定版本；上游 ZIP 安全解压限额，适配器子进程去敏感环境，发布前执行本地安全扫描与 VirusTotal（配置密钥时）；公告图片 DNS 全量公网地址校验 + 固定 IP 的 HTTPS 连接（保留 SNI 校验，逐跳重定向校验）；宿主 `PluginApiLoader` 拒绝宿主内部包名、`SystemServerTargetLoader` 移除宿主加载器回退、`hostClassLoader()` 返回仅公开插件 API 的只读类加载视图；`superx_cli.enc` 改为用 APK 签名证书派生 AES key/IV，临时 DEX 放在 700 权限随机目录并在 finally/trap 清理。
+- 回归门禁：`verify_source_builder.py` 的 `check_security_hardening` 必须检查无 URL access_token、Authorization 头、脱敏调用、事件快照、转正管理员限制、索引验签、SSRF IP 校验、安全解压、适配器环境隔离、workflow 最小权限与工具 SHA256；宿主发布前校验 `PluginApiLoader`/`HostApiClassLoader`/`SystemServerTargetLoader` 隔离、签名证书派生密钥与安全临时目录，确认旧模块功能不回退。

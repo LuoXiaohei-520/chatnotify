@@ -14,7 +14,7 @@ import time
 import zipfile
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urlparse
 
 import requests
 
@@ -23,6 +23,8 @@ sys.path.insert(0, str(ROOT / "scripts" / "module-upload"))
 import atomic_index as atomic  # noqa: E402
 import publish_module as pub  # noqa: E402
 import release_signing  # noqa: E402
+import security_utils  # noqa: E402
+import sync_review_index as security_scan  # noqa: E402
 
 STABLE_REPO = os.environ.get("PROMOTE_TARGET_REPO", "LuoXiaohei520/chatnotify-modules")
 STABLE_BRANCH = os.environ.get("PROMOTE_TARGET_BRANCH", "master")
@@ -161,16 +163,102 @@ def fetch_head_commit(repo: str) -> dict[str, Any]:
     }
 
 
+MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
+MAX_ARCHIVE_ENTRIES = 10000
+MAX_ARCHIVE_TOTAL_BYTES = 128 * 1024 * 1024
+MAX_ARCHIVE_ENTRY_BYTES = 32 * 1024 * 1024
+GITHUB_ARCHIVE_HOSTS = {
+    "api.github.com", "codeload.github.com", "github.com",
+    "objects.githubusercontent.com", "release-assets.githubusercontent.com",
+}
+
+
+def is_trusted_archive_url(url: str, redirect: bool = False) -> bool:
+    try:
+        parsed = urlparse(str(url or "").strip())
+        host = (parsed.hostname or "").lower()
+    except ValueError:
+        return False
+    if parsed.scheme != "https" or parsed.username or parsed.password or parsed.fragment:
+        return False
+    path = unquote(parsed.path)
+    if not host or "\\" in path or ".." in path.split("/") or any(ord(ch) < 32 for ch in path):
+        return False
+    if host == "api.github.com":
+        return bool(re.match(r"^/repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/zipball(?:/|$)", path))
+    if host == "codeload.github.com":
+        return bool(re.match(r"^/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(?:zip|tar)/(?:refs/)?", path))
+    if host in GITHUB_ARCHIVE_HOSTS:
+        return redirect or host == "github.com"
+    return False
+
+
+def safe_extract_archive(data: bytes, destination: Path) -> None:
+    destination_real = destination.resolve()
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile as exc:
+        raise RuntimeError("上游源码包不是有效 zip") from exc
+    with archive:
+        entries = archive.infolist()
+        if len(entries) > MAX_ARCHIVE_ENTRIES:
+            raise RuntimeError("上游源码包条目数过多")
+        total = 0
+        for info in entries:
+            name = info.filename.replace("\\", "/")
+            if not name or name.startswith("/") or ".." in name.split("/"):
+                raise RuntimeError("上游源码包包含不安全路径")
+            mode = (info.external_attr >> 16) & 0o170000
+            if mode == 0o120000:
+                continue
+            target = (destination_real / name).resolve()
+            if target != destination_real and not target.is_relative_to(destination_real):
+                raise RuntimeError("上游源码包路径越界")
+            if info.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            if info.file_size > MAX_ARCHIVE_ENTRY_BYTES:
+                raise RuntimeError("上游源码包单个文件过大")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            written = 0
+            with archive.open(info) as source, open(target, "wb") as output:
+                while True:
+                    chunk = source.read(65536)
+                    if not chunk:
+                        break
+                    written += len(chunk)
+                    total += len(chunk)
+                    if written > MAX_ARCHIVE_ENTRY_BYTES or total > MAX_ARCHIVE_TOTAL_BYTES:
+                        raise RuntimeError("上游源码包解压后体积过大")
+                    output.write(chunk)
+
+
 def download_archive(url: str, destination: Path) -> None:
     if not url:
         raise RuntimeError("上游没有源码包地址")
-    headers = {"User-Agent": "ChatNotify-Upstream-Sync"}
-    if GITHUB_TOKEN:
-        headers["Authorization"] = f"Bearer {GITHUB_TOKEN}"
-    response = requests.get(url, headers=headers, timeout=180, allow_redirects=True)
-    response.raise_for_status()
-    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
-        archive.extractall(destination)
+    # 公开源码包不携带任何 GitHub Token；严格限制主机、重定向与体积后安全解压。
+    data = pub.download_safe_url(
+        url,
+        is_trusted_archive_url,
+        label="上游源码包",
+        timeout=180,
+        max_bytes=MAX_ARCHIVE_BYTES,
+    )
+    safe_extract_archive(data, destination)
+
+
+ADAPTER_ENV_KEYS = (
+    "PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "LC_CTYPE",
+    "JAVA_HOME", "KOTLIN_HOME", "KOTLIN_STDLIB", "ANDROID_HOME", "ANDROID_SDK_ROOT",
+    "ANDROID_JAR", "AAPT2", "GRADLE_USER_HOME", "USER", "LOGNAME",
+)
+
+
+def adapter_env(extra: dict[str, str]) -> dict[str, str]:
+    env = {key: os.environ[key] for key in ADAPTER_ENV_KEYS if key in os.environ}
+    env.update(extra)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    return env
 
 
 def ensure_label(name: str, color: str, description: str) -> None:
@@ -270,8 +358,7 @@ def run_adapter(binding: dict[str, Any], release: dict[str, Any], source_url: st
     output_dir = work / "dist"
     output_dir.mkdir(parents=True, exist_ok=True)
     output_zip = output_dir / f"{module_id}.zip"
-    env = dict(os.environ)
-    env.update({
+    env = adapter_env({
         "UPSTREAM_DIR": str(upstream),
         "UPSTREAM_TAG": source_ref,
         "UPSTREAM_REPO": str(binding.get("repo") or ""),
@@ -303,12 +390,35 @@ def run_adapter(binding: dict[str, Any], release: dict[str, Any], source_url: st
 
 
 def publish_beta(binding: dict[str, Any], release: dict[str, Any], built: dict[str, Any]) -> dict[str, Any]:
+    meta = built["meta"]
+    dex = built["dex"]
+    canonical = pub.build_canonical_package(meta, dex)
+    security = security_scan.local_security_scan(
+        security_scan.collect_scan_text(canonical), str(meta.get("id") or "")
+    )
+    if security.get("rejectReasons"):
+        raise RuntimeError("安全检测未通过：" + "；".join(str(item) for item in security["rejectReasons"][:4]))
+    if os.environ.get("VIRUSTOTAL_API_KEY", "").strip():
+        vt = security_scan.virustotal_scan(canonical)
+        if str(vt.get("summary") or "").startswith("发现风险"):
+            engines = "、".join(vt.get("engines") or [])
+            raise RuntimeError("VirusTotal 检测到风险" + (f"（{engines}）" if engines else ""))
     pub.GITEE_REPO = BETA_REPO
     pub.GITEE_BRANCH = BETA_BRANCH
     pub.RAW_BASE = BETA_RAW_BASE
     pub.DOWNLOAD_BASE = f"{BETA_RAW_BASE}/modules"
+    # 上游自动同步属于受信任内部发布，用站点管理员身份通过 publish() 的二次鉴权。
+    os.environ["ACTOR_ID"] = pub.OWNER_ID
+    os.environ["ISSUE_AUTHOR_ID"] = pub.OWNER_ID
+    built = dict(built)
+    built["meta"] = meta
+    built["dex"] = dex
     changelog = built.get("changelog") or f"自动同步上游 {binding['repo']} {release['tag']}"
-    return atomic.publish_with_atomic_index(pub, pub.publish, built["meta"], built["dex"], changelog)
+    try:
+        return atomic.publish_with_atomic_index(pub, pub.publish, meta, dex, changelog)
+    finally:
+        os.environ["ACTOR_ID"] = ""
+        os.environ["ISSUE_AUTHOR_ID"] = ""
 
 
 
@@ -404,7 +514,7 @@ def main() -> int:
                             print(f"[{module_id}] 已自动适配并发布测试版 {result.get('version')}（{result.get('versionCode')}）")
                         except Exception as exc:  # noqa: BLE001 - 记录所有适配失败并阻止发布
                             failed = True
-                            message = str(exc)
+                            message = security_utils.safe_exception_text(exc)
                             title = f"[上游更新待适配] {module_id} {tag}"
                             notify_issue(binding, title, "上游更新", "1D76DB", "开源上游仓库发布新版本，等待适配与校验",
                                          issue_body(binding, current, release, message))
@@ -415,7 +525,7 @@ def main() -> int:
                             print(f"[{module_id}] 上游 {tag} 未自动发布：{message}", file=sys.stderr)
         except Exception as exc:  # noqa: BLE001
             failed = True
-            print(f"[{module_id}] 检查上游版本失败：{exc}", file=sys.stderr)
+            print(f"[{module_id}] 检查上游版本失败：{security_utils.safe_exception_text(exc)}", file=sys.stderr)
 
         try:
             head = fetch_head_commit(str(binding["repo"]))
@@ -442,12 +552,12 @@ def main() -> int:
                     except Exception as exc:  # noqa: BLE001
                         title = f"[上游分支更新] {module_id} {sha[:7]}"
                         notify_issue(binding, title, "上游更新", "1D76DB", "开源上游仓库默认分支有新提交",
-                                     branch_issue_body(binding, current, head, str(exc)))
-                        print(f"[{module_id}] 默认分支 {sha[:7]} 未自动发布：{exc}", file=sys.stderr)
+                                     branch_issue_body(binding, current, head, security_utils.safe_exception_text(exc)))
+                        print(f"[{module_id}] 默认分支 {sha[:7]} 未自动发布：{security_utils.safe_exception_text(exc)}", file=sys.stderr)
             elif FORCE_ID == module_id and sha and not old_sha:
                 print(f"[{module_id}] 已记录默认分支提交 {sha[:7]}")
         except Exception as exc:  # noqa: BLE001
-            print(f"[{module_id}] 检查默认分支提交失败：{exc}", file=sys.stderr)
+            print(f"[{module_id}] 检查默认分支提交失败：{security_utils.safe_exception_text(exc)}", file=sys.stderr)
         state[module_id] = entry
     save_state(state)
     return 1 if failed else 0

@@ -531,24 +531,27 @@ def save_to_gitee(payload: dict) -> None:
         raise RuntimeError("缺少 GITEE_TOKEN")
     api = f"https://gitee.com/api/v5/repos/{GITEE_REPO}/contents/{GITEE_PATH}"
     content = base64.b64encode((json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8")).decode("ascii")
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
     for attempt in range(2):
-        current = requests.get(api, params={"access_token": token, "ref": GITEE_BRANCH}, timeout=30)
+        current = requests.get(api, params={"ref": GITEE_BRANCH}, headers=headers, timeout=30)
         info = current.json() if current.status_code == 200 else None
         sha = info.get("sha") if isinstance(info, dict) else None
         data = {
-            "access_token": token,
             "content": content,
             "message": "更新公开审核列表",
             "branch": GITEE_BRANCH,
         }
         if sha:
             data["sha"] = sha
-        response = requests.put(api, data=data, timeout=45)
+        response = requests.put(api, data=data, headers=headers, timeout=45)
         if response.status_code in (200, 201):
             print(f"synced {len(payload['issues'])} issues to {GITEE_REPO}/{GITEE_PATH}")
             return
         if response.status_code not in (409, 422) or attempt == 1:
-            raise RuntimeError(f"写入 Gitee 审核列表失败（HTTP {response.status_code}）：{response.text[:200]}")
+            raise RuntimeError(
+                f"写入 Gitee 审核列表失败（HTTP {response.status_code}）："
+                f"{security_utils.redact_secrets(response.text[:200])}"
+            )
         time.sleep(2)
     raise RuntimeError("写入 Gitee 审核列表失败")
 
@@ -565,7 +568,7 @@ def main() -> int:
         save_to_gitee(payload)
         return 0
     except Exception as exc:  # noqa: BLE001 - workflow records the failure cleanly
-        print(f"sync review index failed: {exc}", file=sys.stderr)
+        print(f"sync review index failed: {security_utils.safe_exception_text(exc)}", file=sys.stderr)
         return 1
 
 

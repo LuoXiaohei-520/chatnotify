@@ -14,6 +14,9 @@ from typing import Any
 
 import requests
 
+import release_signing
+import security_utils
+
 REPO = os.environ.get("GITHUB_REPOSITORY", "LuoXiaohei-520/chatnotify").strip()
 TOKEN = os.environ.get("GITHUB_TOKEN", "").strip()
 TEMPLATE_DIR = ".github/ISSUE_TEMPLATE"
@@ -179,11 +182,13 @@ def load_index(channel: str) -> list[dict[str, Any]]:
                 return []
             response.raise_for_status()
             data = response.json()
+            if not isinstance(data, dict) or not release_signing.verify_index(data):
+                raise RuntimeError("模块索引签名校验失败")
             return [item for item in data.get("modules", []) if isinstance(item, dict) and item.get("id")]
         except Exception as exc:  # noqa: BLE001
             last_error = exc
             time.sleep(2)
-    raise RuntimeError(f"读取{CHANNEL_NAMES[channel]}模块索引失败：{last_error}")
+    raise RuntimeError(f"读取{CHANNEL_NAMES[channel]}模块索引失败：{security_utils.safe_exception_text(last_error)}")
 
 
 def build_templates() -> dict[str, bytes]:
@@ -212,7 +217,10 @@ def github_request(method: str, path: str, **kwargs: Any) -> dict[str, Any]:
         method, f"https://api.github.com/repos/{REPO}{path}", headers=headers, timeout=45, **kwargs
     )
     if response.status_code >= 300:
-        raise RuntimeError(f"GitHub API {method} {path} 失败（HTTP {response.status_code}）：{response.text[:200]}")
+        raise RuntimeError(
+            f"GitHub API {method} {path} 失败（HTTP {response.status_code}）："
+            f"{security_utils.redact_secrets(response.text[:200])}"
+        )
     return response.json() if response.content else {}
 
 
@@ -262,7 +270,7 @@ def sync_templates(expected: dict[str, bytes]) -> None:
         except Exception as exc:  # noqa: BLE001
             if attempt == 2:
                 raise
-            print(f"同步修改表单模板重试：{exc}", file=sys.stderr)
+            print(f"同步修改表单模板重试：{security_utils.safe_exception_text(exc)}", file=sys.stderr)
             time.sleep(2)
 
 
@@ -271,7 +279,7 @@ def main() -> int:
         sync_templates(build_templates())
         return 0
     except Exception as exc:  # noqa: BLE001
-        print(f"同步修改表单模板失败：{exc}", file=sys.stderr)
+        print(f"同步修改表单模板失败：{security_utils.safe_exception_text(exc)}", file=sys.stderr)
         return 1
 
 

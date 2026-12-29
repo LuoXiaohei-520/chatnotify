@@ -6,10 +6,14 @@ from __future__ import annotations
 import base64
 import hashlib
 import html
+import http.client
+import ipaddress
 import json
 import os
 import re
 import secrets
+import socket
+import ssl
 import sys
 import time
 import urllib.error
@@ -156,12 +160,40 @@ def valid_image_url(raw: Any, *, redirect: bool = False) -> bool:
     return allowed and parsed.path not in ("", "/") and parsed.fragment == ""
 
 
-class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req: Any, fp: Any, code: int, msg: Any, headers: Any, newurl: str) -> None:
-        return None
+def _resolve_public_image_ip(host: str) -> str:
+    """解析并校验全部 DNS 地址，禁止内网/回环/链路本地/保留地址。"""
+    try:
+        infos = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise AdminError("公告图片域名解析失败") from exc
+    addresses: list[str] = []
+    for info in infos:
+        sockaddr = info[4] if len(info) > 4 else ()
+        if not sockaddr:
+            continue
+        addr_text = str(sockaddr[0]).split("%", 1)[0]
+        try:
+            ip = ipaddress.ip_address(addr_text)
+        except ValueError:
+            raise AdminError("公告图片地址无效") from None
+        if not ip.is_global or ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
+            raise AdminError("公告图片地址不允许指向内网或保留地址")
+        addresses.append(addr_text)
+    if not addresses:
+        raise AdminError("公告图片域名解析失败")
+    return addresses[0]
 
 
-_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """固定连接已校验的 IP，同时按原域名做 TLS 校验，防止 DNS 重绑定 SSRF。"""
+
+    def __init__(self, host: str, pinned_ip: str) -> None:
+        super().__init__(host, 443, timeout=TIMEOUT, context=ssl.create_default_context())
+        self._pinned_ip = pinned_ip
+
+    def connect(self) -> None:
+        sock = socket.create_connection((self._pinned_ip, self.port), self.timeout, self.source_address)
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
 
 
 def fetch_announcement_image(url: str) -> tuple[bytes, str]:
@@ -171,17 +203,27 @@ def fetch_announcement_image(url: str) -> tuple[bytes, str]:
     for hop in range(MAX_IMAGE_REDIRECTS + 1):
         if hop > 0 and not valid_image_url(current, redirect=True):
             raise AdminError("公告图片重定向地址不受信任")
-        request = urllib.request.Request(current, headers={"User-Agent": "chatnotify-announcement-bot"})
+        parsed = urllib.parse.urlsplit(current)
+        host = (parsed.hostname or "").lower().rstrip(".")
+        pinned_ip = _resolve_public_image_ip(host)
+        request_path = parsed.path or "/"
+        if parsed.query:
+            request_path += "?" + parsed.query
+        connection = _PinnedHTTPSConnection(host, pinned_ip)
         try:
-            with _NO_REDIRECT_OPENER.open(request, timeout=TIMEOUT) as response:
-                status = response.status
-                location = response.headers.get("Location")
-                data = response.read(MAX_IMAGE_BYTES + 1) if status == 200 else b""
-        except urllib.error.HTTPError as exc:
-            status = exc.code
-            location = exc.headers.get("Location") if exc.headers else None
-            exc.close()
-            data = b""
+            connection.request("GET", request_path, headers={
+                "Host": host,
+                "User-Agent": "chatnotify-announcement-bot",
+                "Accept": "image/*,*/*;q=0.8",
+            })
+            response = connection.getresponse()
+            status = response.status
+            location = response.getheader("Location")
+            data = response.read(MAX_IMAGE_BYTES + 1) if status == 200 else b""
+        except (OSError, http.client.HTTPException) as exc:
+            raise AdminError("公告图片下载失败：" + redact(exc)) from exc
+        finally:
+            connection.close()
         if status in (301, 302, 303, 307, 308):
             if not location or hop >= MAX_IMAGE_REDIRECTS:
                 raise AdminError("公告图片重定向次数过多")

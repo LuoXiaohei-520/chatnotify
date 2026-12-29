@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import copy
+import atexit
 import hashlib
 import json
 import os
@@ -20,6 +21,7 @@ from urllib.parse import urlparse
 import requests
 
 import release_signing
+import security_utils
 
 OWNER_LOGIN = "LuoXiaohei-520"
 OWNER_ID = "364814996"
@@ -180,8 +182,41 @@ def sanitize(text: str, token: str) -> str:
     return text
 
 
+_ASKPASS_PATH: str | None = None
+_ASKPASS_DIR: str | None = None
+
+
+def git_askpass_path() -> str:
+    global _ASKPASS_PATH, _ASKPASS_DIR
+    if _ASKPASS_PATH is None:
+        _ASKPASS_DIR = tempfile.mkdtemp(prefix="temproot-git-askpass-")
+        os.chmod(_ASKPASS_DIR, 0o700)
+        path = os.path.join(_ASKPASS_DIR, "askpass.sh")
+        Path(path).write_text(
+            "#!/bin/sh\n"
+            "case \"$1\" in\n"
+            "  *sername*) printf '%s\\n' 'oauth2' ;;\n"
+            "  *) printf '%s\\n' \"$GIT_ASKPASS_TOKEN\" ;;\n"
+            "esac\n",
+            encoding="utf-8",
+        )
+        os.chmod(path, 0o700)
+        _ASKPASS_PATH = path
+        atexit.register(shutil.rmtree, _ASKPASS_DIR, True)
+    return _ASKPASS_PATH
+
+
 def git_run(args: list[str], cwd: str, token: str, binary: bool = False) -> bytes | str:
-    result = subprocess.run(["git", *args], cwd=cwd, capture_output=True, timeout=180)
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": os.environ.get("HOME", "/tmp"),
+        "LANG": os.environ.get("LANG", "C.UTF-8"),
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_ASKPASS": git_askpass_path(),
+        "GIT_ASKPASS_TOKEN": token,
+        "GIT_CONFIG_NOSYSTEM": "1",
+    }
+    result = subprocess.run(["git", *args], cwd=cwd, capture_output=True, timeout=180, env=env)
     if result.returncode != 0:
         text = (result.stderr or result.stdout or b"").decode("utf-8", "replace")
         raise AdminError(f"git {args[0]} 失败：{sanitize(text.strip(), token)[:500]}")
@@ -192,7 +227,7 @@ def clone_repo(token: str, *, full: bool = False) -> tuple[str, str]:
     if not GITEE_TOKEN:
         raise AdminError("服务端未配置 GITEE_TOKEN，无法管理临时 Root 方案")
     tmp = tempfile.mkdtemp(prefix="temproot-admin-")
-    clone_url = f"https://oauth2:{token}@gitee.com/{GITEE_REPO}.git"
+    clone_url = f"https://gitee.com/{GITEE_REPO}.git"
     args = ["clone"] + ([] if full else ["--depth", "1"]) + [clone_url, tmp]
     git_run(args, "/", token)
     return tmp, clone_url
@@ -746,13 +781,13 @@ def main() -> int:
         return 0
     except AdminError as exc:
         label = MODE_LABELS.get(mode) or "管理"
-        github_comment(f"## 临时 Root 方案{label}失败\n\n{exc}\n\n修正后可编辑本 Issue 重新触发。")
-        print(f"temproot admin failed: {exc}", file=sys.stderr)
+        github_comment(f"## 临时 Root 方案{label}失败\n\n{security_utils.safe_exception_text(exc)}\n\n修正后可编辑本 Issue 重新触发。")
+        print(f"temproot admin failed: {security_utils.safe_exception_text(exc)}", file=sys.stderr)
         return 1
     except Exception as exc:  # noqa: BLE001 - workflow must report a clean status to the issue
         label = MODE_LABELS.get(mode) or "管理"
-        github_comment(f"## 临时 Root 方案{label}失败\n\n处理时出现异常：{exc}")
-        print(f"temproot admin failed: {exc}", file=sys.stderr)
+        github_comment(f"## 临时 Root 方案{label}失败\n\n处理时出现异常：{security_utils.safe_exception_text(exc)}")
+        print(f"temproot admin failed: {security_utils.safe_exception_text(exc)}", file=sys.stderr)
         return 1
 
 

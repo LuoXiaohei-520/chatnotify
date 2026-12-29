@@ -151,3 +151,16 @@
 - 上传源码 zip 里可能存在只用于编译的桩类，例如 `stub_src/vivo/util/FtInputFilterUtil.java`（注释标明 `Compile-only stub`，真实实现位于目标设备框架）。这些桩类必须只参与编译，绝不能进入最终 `classes.dex`；否则会覆盖目标系统的真实 `vivo.util.FtInputFilterUtil`，使 `setInputFilter` 恒返回 `false`、`InputFilterListener.dispatchInputEvent` 为空实现，模块看似能装但功能残血（已发生事故：`com-gamecube-shoulderunlock` 1.11 的五操作过滤器被桩类盖掉，只剩旧注入兜底，物理触摸透传与同流合成失效；1.12 重新构建去除桩类后恢复完整五操作）。
 - `publish_module.py` 的 `build_source_package` 必须把 `stub_src`/`stubs`/`stub`/`compileonly`/`compile_only`/`compile-only`/`provided` 目录或含 `Compile-only stub`/`仅用于编译` 标记的源码分离出来，只编译到独立 `compile-only-stub.jar` 作为 javac/kotlinc 编译期 classpath 和 D8 `--lib`，不得加入主 `classes.jar` 或 DEX 输入；构建结束必须用 DEX `class_defs` 校验桩类（含内部类）没有定义进模块 DEX，否则直接报错拒绝发布。
 - 回归门禁：`scripts/module-upload/verify_source_builder.py` 的 `check_compile_only_stub_excluded` 必须用带 `stub_src/vivo/util/FtInputFilterUtil.java` 的 Java Xposed 源码包构建，断言主入口类与适配器存在、桩类及其内部类不在 DEX `class_defs` 中、主代码仍保留对外部真实框架类的引用；发布源码包后回读线上 DEX 与索引校验版本、size/md5 与桩类排除结果。任何源码构建器或上传流程改动都必须跑该回归，不能只看编译通过就发布。
+
+
+## 23. 云端与宿主安全加固规则（每次改发布流程必查）
+
+- 所有 Gitee API 请求必须用 `Authorization: Bearer <token>` 请求头，禁止把 `access_token` 放在 URL 查询参数；所有异常、Issue 评论、日志、驳回说明必须先经 `security_utils.redact_secrets` / `safe_exception_text` 脱敏，禁止把原始异常直接贴到公开 Issue。
+- 已有模块更新在 `publish()` 内还要做一次不可变数字 ID 授权（管理员/原上传者/显式维护者/原始开发者），不能只依赖查重入口；重复检测、下架回读、降级历史、修改表单模板同步读取的模块/方案索引必须 `release_signing.verify_index` 验签；正式版转正仅限站点管理员本人发起（Issue 作者与操作者都为管理员数字 ID），开发者/上传者/维护者不能绕过管理员转正；App 测试版详情页的「转到正式版」入口也只对管理员显示。
+- 管理员审批采用 `GITHUB_EVENT_PATH` 事件快照（Issue body/title/user/labels 与 comment），禁止在审批后重新拉取实时 Issue body 造成 TOCTOU；workflow 传入 `GITHUB_EVENT_ACTION`。
+- 构建（javac/kotlinc/aapt2）、上游适配器、git 子进程只能继承最小工具链环境变量，绝不透传 `GITEE_TOKEN`、`GITHUB_TOKEN`、`MODULE_SIGNING_KEY`、`VIRUSTOTAL_API_KEY`；issue 触发 workflow 顶层权限用 `contents: read` + `issues: write`，只有独立的 `sync-templates` job 才申请 `contents: write`；下载的 Kotlin 编译器必须校验固定 SHA256，pip 依赖固定版本。
+- 上游同步必须先 `safe_extract_archive`（限制条目数/单文件与总解压体积、拒绝绝对路径/`..`/符号链接）再运行适配器；发布测试版前必须执行 `local_security_scan` 和（有密钥时）VirusTotal 扫描，扫描不通过不得发布；上游发布使用 `ACTOR_ID=OWNER_ID` 通过 `publish()` 二次鉴权。
+- 公告图片下载必须逐跳校验白名单主机并将域名解析出的全部 IP 限制为公网地址，使用固定 IP + `server_hostname` 的 HTTPS 连接，禁止 DNS 重绑定访问内网/回环/链路本地/保留地址。
+- 宿主扩展模块隔离：`PluginApiLoader` 与 `hostClassLoader()` 必须拒绝 `com.liquidglass.chatnotify.*` 内部类，只放行 `com.liquidglass.chatnotify.plugin.*` 公开 API；`SystemServerTargetLoader` 不得回退宿主模块加载器；模块 DEX 扫描与运行时类加载隔离同时生效，不能只靠原始字符串匹配。
+- `SuperXAllUnlock` 的 CLI 载荷 AES key/IV 必须由 APK 签名证书派生，禁止在源码硬编码；临时 DEX 必须写入 `0700` 随机目录、文件 `0600`，退出/异常都必须清理。
+- 回归门禁：`verify_source_builder.py` 的 `check_security_hardening` 必须覆盖上述云端规则；宿主安全改动必须跑 `assembleRelease`，确认旧模块隔离与核心功能不回退。

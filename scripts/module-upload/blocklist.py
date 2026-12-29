@@ -197,7 +197,7 @@ def record_malicious(author: str, issue_number: str, module_id: str, reason: str
             f"记录恶意上传：{login}（Issue #{issue_number or module_id}）",
         )
     except BlocklistError as exc:
-        print(f"record malicious upload failed: {exc}", file=sys.stderr)
+        print(f"record malicious upload failed: {security_utils.safe_exception_text(exc)}", file=sys.stderr)
         return {"recorded": False, "count": 0, "blocked": False, "newlyBlocked": False, "issues": [], "error": str(exc)}
 
 

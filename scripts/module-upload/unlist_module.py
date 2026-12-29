@@ -16,6 +16,8 @@ import requests
 
 import atomic_index as atomic
 import publish_module as base
+import release_signing
+import security_utils
 
 TITLE_RE = re.compile(r"^\[模块下架\]\s*(stable|beta):([A-Za-z0-9_-]{1,48})\s*$")
 REPOS = {
@@ -63,11 +65,11 @@ def delete_file(path: str, message: str) -> None:
     response = requests.delete(
         f"{base.GITEE_API}/repos/{base.GITEE_REPO}/contents/{quote(path, safe='')}",
         params={
-            "access_token": base.GITEE_TOKEN,
             "sha": sha,
             "message": message,
             "branch": base.GITEE_BRANCH,
         },
+        headers={"Authorization": f"Bearer {base.GITEE_TOKEN}", "Accept": "application/json"},
         timeout=60,
     )
     if response.status_code not in (200, 204):
@@ -99,6 +101,8 @@ def verify_removed(module_id: str) -> None:
             data = response.json()
             if isinstance(data, dict) and data.get("content"):
                 index = json.loads(base64.b64decode(data["content"]).decode("utf-8"))
+                if not isinstance(index, dict) or not release_signing.verify_index(index):
+                    raise base.PublishError("下架回读的模块索引签名校验失败")
                 ids = {
                     item.get("id")
                     for item in (index.get("modules") or [])
@@ -151,12 +155,14 @@ def main() -> int:
         print(json.dumps({"unlisted": module_id, "channel": channel}, ensure_ascii=False))
         return 0
     except base.PublishError as exc:
-        github_comment(f"## 模块下架失败\n\n{exc}\n\n请确认模块编号、通道和提交账号后重试。")
-        print(f"unlist failed: {exc}", file=sys.stderr)
+        message = security_utils.safe_exception_text(exc)
+        github_comment(f"## 模块下架失败\n\n{message}\n\n请确认模块编号、通道和提交账号后重试。")
+        print(f"unlist failed: {message}", file=sys.stderr)
         return 1
     except Exception as exc:  # noqa: BLE001 - workflow must report a clean status to the issue
-        github_comment(f"## 模块下架失败\n\n处理下架时出现异常：{exc}")
-        print(f"unlist failed: {exc}", file=sys.stderr)
+        message = security_utils.safe_exception_text(exc)
+        github_comment(f"## 模块下架失败\n\n处理下架时出现异常：{message}")
+        print(f"unlist failed: {message}", file=sys.stderr)
         return 1
 
 

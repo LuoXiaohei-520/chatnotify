@@ -15,6 +15,7 @@ import requests
 import atomic_index as atomic
 import publish_module as pub
 import release_signing
+import security_utils
 import unlist_module as cleanup
 
 OWNER_LOGIN = pub.OWNER_LOGIN
@@ -106,7 +107,7 @@ def github_comment_and_close(ok: bool, result: dict[str, Any] | None, error: str
     else:
         body = (
             "## 模块转正失败\n\n"
-            f"{error or '未知错误'}\n\n"
+            f"{security_utils.redact_secrets(error) or '未知错误'}\n\n"
             "修正后可直接重新提交本 Issue；也可以从测试版模块详情页再次发起。"
         )
     response = requests.post(
@@ -134,14 +135,25 @@ def select_repo(repo: str, branch: str, raw_base: str) -> None:
     pub.DOWNLOAD_BASE = f"{raw_base}/modules"
 
 
-def can_publish(beta_entry: dict[str, Any]) -> bool:
+def require_admin_promote(issue: dict[str, Any] | None = None) -> str:
+    """正式版转正只允许站点管理员本人发起，模块上传者/开发者不能绕过审核。"""
     actor_id = pub.norm_user_id(ACTOR_ID)
     author_id = pub.norm_user_id(ISSUE_AUTHOR_ID)
-    if not actor_id or not author_id:
-        return False
-    if pub.is_admin_user_id(actor_id):
-        return True
-    return actor_id == author_id and actor_id in pub.update_authorized_ids(beta_entry)
+    if not actor_id or not author_id or not pub.is_admin_user_id(actor_id) or not pub.is_admin_user_id(author_id):
+        raise pub.PublishError(
+            "仅限站点管理员 @" + OWNER_LOGIN + " 发起正式版转正"
+            f"（当前账号：@{ACTOR or '未知'}）"
+        )
+    if issue is not None:
+        return pub.require_owner_identity(issue, "转正模块")
+    return ACTOR or OWNER_LOGIN
+
+
+def can_publish(beta_entry: dict[str, Any]) -> bool:
+    del beta_entry
+    actor_id = pub.norm_user_id(ACTOR_ID)
+    author_id = pub.norm_user_id(ISSUE_AUTHOR_ID)
+    return bool(actor_id and author_id and pub.is_admin_user_id(actor_id) and pub.is_admin_user_id(author_id))
 
 
 def remove_beta_module(module_id: str) -> None:
@@ -160,6 +172,7 @@ def remove_beta_module(module_id: str) -> None:
 
 
 def promote(module_id: str, beta_entry: dict[str, Any] | None = None) -> dict[str, Any]:
+    require_admin_promote()
     if beta_entry is None:
         beta_entry = fetch_beta_entry(module_id)
     raw_zip = download_beta_package(module_id, beta_entry)
@@ -179,15 +192,7 @@ def promote(module_id: str, beta_entry: dict[str, Any] | None = None) -> dict[st
         None,
     )
     if existing:
-        actor_id = pub.norm_user_id(ACTOR_ID)
-        author_id = pub.norm_user_id(ISSUE_AUTHOR_ID)
-        if not pub.is_admin_user_id(actor_id) and not (
-            actor_id and actor_id == author_id and actor_id in pub.update_authorized_ids(existing)
-        ):
-            raise pub.PublishError(
-                "无权更新正式版已有模块：仅原上传者、原始开源模块开发者、管理员显式绑定的维护者或站点管理员可以发布到正式版"
-                f"（当前账号：@{ACTOR or '未知'}）"
-            )
+        require_admin_promote()
         pub.apply_identity_to_meta(meta, existing)
     result: dict[str, Any] | None = None
     if existing:
@@ -200,16 +205,30 @@ def promote(module_id: str, beta_entry: dict[str, Any] | None = None) -> dict[st
                     )
                 meta["_allow_downgrade_admin"] = True
             if meta["versionCode"] == old_code:
-                response = requests.get(
+                stable_bytes = b""
+                with requests.get(
                     f"{pub.DOWNLOAD_BASE}/{module_id}.zip",
                     params={"t": int(time.time() * 1000)},
                     headers={"Cache-Control": "no-cache", "Pragma": "no-cache"},
                     timeout=90,
-                )
-                if response.status_code != 200:
-                    raise pub.PublishError(f"读取正式版模块包失败（HTTP {response.status_code}）")
-                stable_meta, stable_dex = pub.load_package(response.content)
-                if pub.public_meta(stable_meta) != pub.public_meta(meta) or stable_dex != dex:
+                    stream=True,
+                ) as response:
+                    if response.status_code != 200:
+                        raise pub.PublishError(f"读取正式版模块包失败（HTTP {response.status_code}）")
+                    chunks = []
+                    total = 0
+                    for chunk in response.iter_content(65536):
+                        total += len(chunk)
+                        if total > pub.MAX_MODULE_BYTES:
+                            raise pub.PublishError("正式版模块包超过 20MB 上限")
+                        chunks.append(chunk)
+                    stable_bytes = b"".join(chunks)
+                stable_meta, stable_dex = pub.load_package(stable_bytes)
+                if (
+                    pub.public_meta(stable_meta) != pub.public_meta(meta)
+                    or stable_dex != dex
+                    or hashlib.sha256(stable_bytes).hexdigest() != str(existing.get("sha256") or "").strip().lower()
+                ):
                     raise pub.PublishError(
                         f"正式版已存在相同版本号但内容不同的模块包（versionCode={old_code}），请先提升测试版版本号"
                     )
@@ -218,8 +237,8 @@ def promote(module_id: str, beta_entry: dict[str, Any] | None = None) -> dict[st
                     "name": existing.get("name") or meta["name"],
                     "version": str(existing.get("version") or meta["version"]).strip(),
                     "versionCode": old_code,
-                    "size": int(existing.get("size") or len(response.content)),
-                    "md5": str(existing.get("md5") or hashlib.md5(response.content).hexdigest()).lower(),
+                    "size": int(existing.get("size") or len(stable_bytes)),
+                    "md5": str(existing.get("md5") or hashlib.md5(stable_bytes).hexdigest()).lower(),
                     "downloadUrl": str(existing.get("downloadUrl") or f"{pub.DOWNLOAD_BASE}/{module_id}.zip"),
                 }
     if result is None:
@@ -237,31 +256,32 @@ def promote(module_id: str, beta_entry: dict[str, Any] | None = None) -> dict[st
 
 def main() -> int:
     try:
-        match = TITLE_RE.match(ISSUE_TITLE.strip())
+        issue = pub.load_issue_context()
+        title = str(os.environ.get("ISSUE_TITLE") or issue.get("title") or "").strip()
+        match = TITLE_RE.match(title)
         if not match:
             raise pub.PublishError("Issue 标题格式应为「[模块转正] 模块ID」")
         module_id = match.group(1)
+        require_admin_promote(issue)
         beta_entry = fetch_beta_entry(module_id)
         if not can_publish(beta_entry):
-            raise pub.PublishError(
-                "仅限原上传者、原始开源模块开发者、管理员显式绑定的维护者或站点管理员发布到正式版"
-                f"（当前账号：@{ACTOR or '未知'}）"
-            )
+            raise pub.PublishError("仅限站点管理员 @" + OWNER_LOGIN + " 发起正式版转正")
         result = promote(module_id, beta_entry)
         github_comment_and_close(True, result, None)
         print(result)
         return 0
     except pub.PublishError as exc:
-        github_comment_and_close(False, None, str(exc))
-        print(f"promote failed: {exc}", file=sys.stderr)
+        message = security_utils.safe_exception_text(exc)
+        github_comment_and_close(False, None, message)
+        print(f"promote failed: {message}", file=sys.stderr)
         return 1
     except requests.RequestException as exc:
-        message = f"网络请求失败：{exc}"
+        message = f"网络请求失败：{security_utils.safe_exception_text(exc)}"
         github_comment_and_close(False, None, message)
         print(message, file=sys.stderr)
         return 1
     except Exception as exc:  # noqa: BLE001 - workflow must report a clean status to the issue
-        message = f"处理模块转正时出现异常：{exc}"
+        message = f"处理模块转正时出现异常：{security_utils.safe_exception_text(exc)}"
         github_comment_and_close(False, None, message)
         print(message, file=sys.stderr)
         return 1

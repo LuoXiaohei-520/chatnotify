@@ -26,6 +26,7 @@ from urllib.parse import quote, unquote, urljoin, urlparse
 import requests
 
 import release_signing
+import security_utils
 
 GITEE_API = os.environ.get("GITEE_API", "https://gitee.com/api/v5").rstrip("/")
 GITEE_REPO = os.environ.get("GITEE_REPO", "LuoXiaohei520/chatnotify-modules-beta")
@@ -488,7 +489,8 @@ def read_repo_modules(repo: str, branch: str = "master") -> list[dict[str, Any]]
         try:
             response = requests.get(
                 f"{GITEE_API}/repos/{repo}/contents/modules.json",
-                params={"access_token": token, "ref": branch},
+                params={"ref": branch},
+                headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
                 timeout=45,
             )
             if response.status_code == 200:
@@ -696,7 +698,10 @@ def find_aapt2() -> str:
 
 def run_aapt2(args: list[str]) -> str:
     try:
-        result = subprocess.run([find_aapt2(), *args], capture_output=True, text=True, timeout=45)
+        result = subprocess.run(
+            [find_aapt2(), *args], capture_output=True, text=True, timeout=45,
+            env=build_subprocess_env(),
+        )
     except subprocess.TimeoutExpired as exc:
         raise PublishError("读取 APK 信息超时") from exc
     if result.returncode != 0:
@@ -1161,16 +1166,30 @@ def find_android_jar() -> str:
     raise PublishError("服务器缺少 Android SDK 平台（android.jar），无法构建源码包")
 
 
+BUILD_ENV_KEYS = (
+    "PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "LC_CTYPE",
+    "JAVA_HOME", "KOTLIN_HOME", "KOTLIN_STDLIB", "ANDROID_HOME", "ANDROID_SDK_ROOT",
+    "ANDROID_JAR", "AAPT2", "GRADLE_USER_HOME", "USER", "LOGNAME",
+)
+
+
+def build_subprocess_env() -> dict[str, str]:
+    """构建/解析子进程只继承工具链所需变量，绝不透传 Token、签名密钥等凭据。"""
+    return {key: os.environ[key] for key in BUILD_ENV_KEYS if key in os.environ}
+
+
 def run_build_command(args: list[str], what: str, *, timeout: int = 180) -> subprocess.CompletedProcess[str]:
     try:
-        result = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        result = subprocess.run(
+            args, capture_output=True, text=True, timeout=timeout, env=build_subprocess_env()
+        )
     except subprocess.TimeoutExpired as exc:
         raise PublishError(f"{what}超时") from exc
     except OSError as exc:
-        raise PublishError(f"{what}失败：{exc}") from exc
+        raise PublishError(f"{what}失败：{security_utils.safe_exception_text(exc)}") from exc
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip()
-        detail = re.sub(r"\s+", " ", detail)[:700]
+        detail = re.sub(r"\s+", " ", security_utils.redact_secrets(detail))[:700]
         raise PublishError(f"{what}失败{f'：{detail}' if detail else ''}")
     return result
 
@@ -2743,13 +2762,15 @@ def fetch_index() -> dict[str, Any]:
 def gitee_request(method: str, path: str, *, params: dict[str, Any] | None = None, payload: dict[str, Any] | None = None) -> requests.Response:
     if not GITEE_TOKEN:
         raise PublishError("服务端未配置 GITEE_TOKEN，无法发布到模块仓库")
-    request_params = {"access_token": GITEE_TOKEN}
-    if params:
-        request_params.update(params)
+    headers = {
+        "Authorization": f"Bearer {GITEE_TOKEN}",
+        "Accept": "application/json",
+    }
     response = requests.request(
         method,
         f"{GITEE_API}/repos/{GITEE_REPO}/{path.lstrip('/')}",
-        params=request_params,
+        params=params,
+        headers=headers,
         json=payload,
         timeout=60,
     )
@@ -2778,7 +2799,10 @@ def publish_api_error(action: str, response: requests.Response) -> PublishError:
             message = data.get("message") or data.get("error") or ""
     except ValueError:
         message = response.text[:200]
-    return PublishError(f"{action}失败（HTTP {response.status_code}）{': ' + str(message) if message else ''}")
+    return PublishError(
+        f"{action}失败（HTTP {response.status_code}）"
+        f"{': ' + security_utils.redact_secrets(message) if message else ''}"
+    )
 
 
 def put_file(path: str, content: bytes, message: str) -> None:
@@ -2838,7 +2862,7 @@ def verify_online(module_id: str, version_code: int, zip_bytes: bytes) -> None:
             else:
                 last_error = f"线上索引回读失败（HTTP {index_response.status_code}）"
         except (requests.RequestException, ValueError) as exc:
-            last_error = f"线上回读异常：{exc}"
+            last_error = f"线上回读异常：{security_utils.safe_exception_text(exc)}"
         time.sleep(min(5 * (attempt + 1), 20))
     raise PublishError(last_error)
 
@@ -2859,6 +2883,19 @@ def publish(meta: dict[str, Any], dex: bytes, changelog: str) -> dict[str, Any]:
         if isinstance(old_code, int) and version_code <= old_code:
             raise PublishError(
                 f"版本号必须高于测试库当前版本（当前 versionCode={old_code}，上传的是 {version_code}）"
+            )
+        actor_id = current_actor_id()
+        if not actor_id:
+            raise PublishError("缺少操作者 GitHub 数字 ID，无法确认更新权限，已拒绝写入")
+        existing_uploader = norm_user_id(existing.get("uploaderId"))
+        meta_uploader = norm_user_id(meta.get("uploaderId"))
+        authorized = update_authorized_ids(existing)
+        # 查重阶段已把线上身份与解析出的原始开源开发者写回 meta；仅 uploaderId 对齐时采信，防伪造身份。
+        if existing_uploader and meta_uploader == existing_uploader:
+            authorized |= update_authorized_ids(meta)
+        if not is_admin_user_id(actor_id) and actor_id not in authorized:
+            raise PublishError(
+                "无权更新已有模块：仅原上传者、原始开源模块开发者、管理员显式绑定的维护者或站点管理员可以更新"
             )
     normalized_log = normalize_changelog(changelog)
     if not normalized_log:
@@ -2939,11 +2976,27 @@ def github_api(
             timeout=30,
         )
     except requests.RequestException as exc:
-        print(f"GitHub API request failed: {exc}", file=sys.stderr)
+        print(f"GitHub API request failed: {security_utils.safe_exception_text(exc)}", file=sys.stderr)
         return None
 
 
+def github_event_payload() -> dict[str, Any]:
+    """读取触发本次 workflow 的事件快照，避免审核后 Issue 被改写造成 TOCTOU。"""
+    path = os.environ.get("GITHUB_EVENT_PATH", "").strip()
+    if not path:
+        return {}
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def load_issue_context() -> dict[str, Any]:
+    event = github_event_payload()
+    snapshot = event.get("issue") if isinstance(event.get("issue"), dict) else None
+    if snapshot:
+        return snapshot
     issue_number = os.environ.get("ISSUE_NUMBER", "").strip()
     if issue_number and os.environ.get("GITHUB_TOKEN", "").strip() and os.environ.get("GITHUB_REPOSITORY", "").strip():
         response = github_api("GET", f"issues/{issue_number}")
@@ -3000,8 +3053,9 @@ def github_actor_is_owner(value: Any) -> bool:
 
 
 def github_owner_decision(issue: dict[str, Any]) -> str | None:
+    payload = github_event_payload()
     event = os.environ.get("GITHUB_EVENT_NAME", "").strip()
-    action = os.environ.get("GITHUB_EVENT_ACTION", "").strip()
+    action = os.environ.get("GITHUB_EVENT_ACTION", "").strip() or str(payload.get("action") or "").strip()
     if not github_actor_is_owner(current_actor_id()):
         return None
     labels = issue.get("labels") or []
@@ -3011,19 +3065,17 @@ def github_owner_decision(issue: dict[str, Any]) -> str | None:
         if isinstance(label, dict)
     }
     if event == "issue_comment":
-        comment_id = os.environ.get("GITHUB_COMMENT_ID", "").strip()
-        if not comment_id:
-            return None
-        response = github_api("GET", f"issues/comments/{comment_id}")
-        if response is None or response.status_code != 200:
-            return None
-        data = response.json()
-        if not isinstance(data, dict):
-            return None
-        user = data.get("user") if isinstance(data.get("user"), dict) else {}
+        # 只使用事件快照里的评论和 Issue，不再回查实时接口，防止审核后改写表单触发 TOCTOU。
+        comment = payload.get("comment") if isinstance(payload.get("comment"), dict) else None
+        if comment is None:
+            comment_id = os.environ.get("GITHUB_COMMENT_ID", "").strip()
+            if not comment_id:
+                return None
+            comment = {"user": {"id": current_actor_id()}, "body": ""}
+        user = comment.get("user") if isinstance(comment.get("user"), dict) else {}
         if not github_actor_is_owner(user.get("id")):
             return None
-        body = str(data.get("body") or "")
+        body = str(comment.get("body") or "")
         if re.search(r"(?:^|\s)/(?:驳回|reject)(?=\s|$)", body):
             return "reject"
         if re.search(r"(?:^|\s)/(?:通过|approve)(?=\s|$)", body):
@@ -3056,7 +3108,7 @@ def github_post_review(body: str) -> None:
     issue = os.environ.get("ISSUE_NUMBER", "").strip()
     if not issue or not os.environ.get("GITHUB_TOKEN", "").strip() or not os.environ.get("GITHUB_REPOSITORY", "").strip():
         return
-    full_body = f"{REVIEW_MARKER}\n{body}"
+    full_body = f"{REVIEW_MARKER}\n{security_utils.redact_secrets(body)}"
     existing_id: Any = None
     for page in range(1, 6):
         response = github_api("GET", f"issues/{issue}/comments", params={"per_page": 100, "page": page})
@@ -3145,8 +3197,9 @@ def cleanup_rejected_files(module_id: str, channel: str, reason: str) -> dict[st
         result["ok"] = True
         return result
     except Exception as exc:  # noqa: BLE001 - 驳回结果必须返回并说明清理失败
-        print(f"cleanup rejected module failed: {exc}", file=sys.stderr)
-        return {"ok": False, "moduleId": module_id, "channel": channel, "error": str(exc)}
+        safe = security_utils.safe_exception_text(exc)
+        print(f"cleanup rejected module failed: {safe}", file=sys.stderr)
+        return {"ok": False, "moduleId": module_id, "channel": channel, "error": safe}
 
 
 def format_cleanup_result(cleanup: dict[str, Any] | None) -> list[str]:
@@ -3188,7 +3241,7 @@ def format_rejected(
         head = f"## 模块已驳回\n\n管理员 @{OWNER_LOGIN} 已驳回本次上传，不会发布到测试版。"
     lines = [head]
     if reason:
-        lines.extend(["", f"- 驳回原因：{reason}"])
+        lines.extend(["", f"- 驳回原因：{security_utils.redact_secrets(reason)}"])
     lines.extend(format_cleanup_result(cleanup))
     lines.extend(["", "修改后可重新提交上传 Issue。"])
     return "\n".join(lines)
@@ -3227,7 +3280,7 @@ def extract_module_id_from_issue(issue_context: dict[str, Any]) -> str:
 def github_comment_failure(error: str) -> None:
     body = (
         "## 模块发布失败\n\n"
-        f"{error or '未知错误'}\n\n"
+        f"{security_utils.redact_secrets(error) or '未知错误'}\n\n"
         "修正源码、模块包或表单内容后，可编辑本 Issue 重新触发；也可以新建上传 Issue。"
     )
     github_post_review(body)
@@ -3315,16 +3368,17 @@ def main() -> int:
         print(json.dumps({"rejected": True, "moduleId": exc.module_id, "reason": exc.reason, "cleanup": cleanup}, ensure_ascii=False))
         return 0
     except PublishError as exc:
-        github_comment_failure(str(exc))
-        print(f"publish failed: {exc}", file=sys.stderr)
+        message = security_utils.safe_exception_text(exc)
+        github_comment_failure(message)
+        print(f"publish failed: {message}", file=sys.stderr)
         return 1
     except requests.RequestException as exc:
-        message = f"网络请求失败：{exc}"
+        message = f"网络请求失败：{security_utils.safe_exception_text(exc)}"
         github_comment_failure(message)
         print(message, file=sys.stderr)
         return 1
     except Exception as exc:  # noqa: BLE001 - workflow must report a clean status to the issue
-        message = f"处理模块包时出现异常：{exc}"
+        message = f"处理模块包时出现异常：{security_utils.safe_exception_text(exc)}"
         github_comment_failure(message)
         print(message, file=sys.stderr)
         return 1

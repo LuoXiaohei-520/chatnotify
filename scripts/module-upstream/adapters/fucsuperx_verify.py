@@ -24,6 +24,12 @@ common.verify_package(
         b"Lio/github/luze0y/fucsuperx/RecentsConfig;",
         b"Lio/github/luze0y/fucsuperx/IosLayout;",
         b"Lio/github/luze0y/fucsuperx/SbWifiGeometry;",
+        b"Lio/github/luze0y/fucsuperx/SbBurnIn;",
+        b"FucSbBurnIn",
+        b"sb_burn_in",
+        b"native burn-in movement unavailable",
+        b"Unexpected status bar movement fields",
+        b"status_bar_contents",
         b"Lio/github/luze0y/fucsuperx/StatusBarPreviewBridge;",
         b"Lio/github/luze0y/fucsuperx/SystemUiDex;",
         b"fucsuperx_scan_systemui.properties",
@@ -43,6 +49,9 @@ common.verify_package(
         "sb_capsule_ios_clock_size",
         "sb_capsule_wifi_style",
         "sb_capsule_gap",
+        "sb_burn_in",
+        "sb_burn_in_mode",
+        "sb_burn_in_pkgs",
     ],
 )
 
@@ -61,3 +70,19 @@ if "io.github.luze0y.fucsuperx.StatusBarPreviewBridge" not in _preview or "圆�
     raise RuntimeError("FucSuperX 状态栏预览必须由模块包 previewPanel 提供，且包含 iOS 样式说明")
 if "recents" not in [str(page.get("key")) for page in _meta.get("pages") or []]:
     raise RuntimeError("FucSuperX 4.4.1 缺少多任务设置页")
+
+_burn = next((item for item in _meta.get("settings") or [] if item.get("key") == "sb_burn_in"), None)
+_burn_mode = next((item for item in _meta.get("settings") or [] if item.get("key") == "sb_burn_in_mode"), None)
+_burn_pkgs = next((item for item in _meta.get("settings") or [] if item.get("key") == "sb_burn_in_pkgs"), None)
+if not _burn or _burn.get("default") is not True:
+    raise RuntimeError("FucSuperX 4.5.0 缺少默认开启的状态栏防烧屏开关")
+if not _burn_mode or sorted(str(opt.get("value")) for opt in _burn_mode.get("options") or []) != ["all", "custom"]:
+    raise RuntimeError("FucSuperX 4.5.0 防烧屏生效应用缺少 all/custom 选项")
+if not _burn_pkgs or _burn_pkgs.get("type") != "apps" or _burn_pkgs.get("default") != []:
+    raise RuntimeError("FucSuperX 4.5.0 防烧屏指定应用设置缺失")
+_sb_page = next((page for page in _meta.get("pages") or [] if page.get("key") == "sb"), None)
+if not _sb_page or "防烧屏" not in str(_sb_page.get("summary") or ""):
+    raise RuntimeError("FucSuperX 4.5.0 状态栏页面摘要缺少防烧屏说明")
+_recents = {item.get("key"): item.get("default") for item in _meta.get("settings") or [] if item.get("key") in ("recents_corner", "recents_hide_clear")}
+if _recents.get("recents_corner") is not False or _recents.get("recents_hide_clear") is not False:
+    raise RuntimeError("FucSuperX 4.5.0 多任务自定义圆角/隐藏清除栏应默认关闭")

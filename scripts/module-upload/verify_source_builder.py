@@ -520,11 +520,57 @@ def check_upload_identity_security() -> None:
     assert "preservedExisting" in publish_src and "remove_index=False" in publish_src
     assert "resolve_upstream_developers" in publish_src and "developers" in publish_src
     promote_src = (root / "scripts/module-upload/promote_module.py").read_text(encoding="utf-8")
-    assert "update_authorized_ids" in promote_src and "原始开源模块开发者" in promote_src
+    assert "require_admin_promote" in promote_src and "仅限站点管理员" in promote_src
+    assert "can_publish" in promote_src and "is_admin_user_id" in promote_src
     edit_src = (root / "scripts/module-upload/edit_module.py").read_text(encoding="utf-8")
     assert "resolve_upstream_developers" in edit_src
     assert "原始开源模块开发者" in module_template and "原始开源仓库开发者" in (root / ".github/ISSUE_TEMPLATE/module-upload.yml").read_text(encoding="utf-8")
     assert "原始漏洞方案开发者" in temproot_template and "原始漏洞方案仓库开发者" in (root / ".github/ISSUE_TEMPLATE/temproot-upload.yml").read_text(encoding="utf-8")
+
+
+def check_security_hardening() -> None:
+    root = Path(__file__).resolve().parents[2]
+    upload = root / "scripts" / "module-upload"
+    upstream_dir = root / "scripts" / "module-upstream"
+    publish_src = (upload / "publish_module.py").read_text(encoding="utf-8")
+    assert "access_token" not in publish_src
+    assert 'Authorization": f"Bearer {GITEE_TOKEN}"' in publish_src
+    assert "build_subprocess_env" in publish_src and "redact_secrets" in publish_src
+    assert "github_event_payload" in publish_src and "缺少操作者 GitHub 数字 ID，无法确认更新权限" in publish_src
+    assert "load_issue_context" in publish_src and 'event.get("issue")' in publish_src
+    for name in ("duplicate_detector.py", "unlist_module.py", "sync_review_index.py"):
+        text = (upload / name).read_text(encoding="utf-8")
+        assert "access_token" not in text, f"{name} 仍在使用 URL access_token"
+    duplicate_src = (upload / "duplicate_detector.py").read_text(encoding="utf-8")
+    assert "release_signing.verify_index(index)" in duplicate_src
+    unlist_src = (upload / "unlist_module.py").read_text(encoding="utf-8")
+    assert 'Authorization": f"Bearer {base.GITEE_TOKEN}"' in unlist_src and "release_signing.verify_index(index)" in unlist_src
+    sync_review = (upload / "sync_review_index.py").read_text(encoding="utf-8")
+    assert 'Authorization": f"Bearer {token}"' in sync_review and "redact_secrets" in sync_review
+    promote_src = (upload / "promote_module.py").read_text(encoding="utf-8")
+    assert "require_admin_promote" in promote_src and "security_utils.safe_exception_text" in promote_src
+    downgrade_src = (upload / "downgrade_module.py").read_text(encoding="utf-8")
+    assert "release_signing.verify_index(index)" in downgrade_src and "verify_module_entry(entry)" in downgrade_src
+    announcement_src = (upload / "announcement_admin.py").read_text(encoding="utf-8")
+    assert "_resolve_public_image_ip" in announcement_src and "ip.is_global" in announcement_src
+    assert "_PinnedHTTPSConnection" in announcement_src and "server_hostname=self.host" in announcement_src
+    temproot_src = (upload / "temproot_admin.py").read_text(encoding="utf-8")
+    assert "oauth2:{token}@" not in temproot_src and "GIT_ASKPASS" in temproot_src
+    upstream = (upstream_dir / "sync_upstream.py").read_text(encoding="utf-8")
+    assert "archive.extractall" not in upstream
+    assert "safe_extract_archive" in upstream and "local_security_scan" in upstream and "virustotal_scan" in upstream
+    assert "adapter_env" in upstream and "ACTOR_ID" in upstream and "OWNER_ID" in upstream
+    for path in list(upload.glob("*.py")) + list(upstream_dir.glob("*.py")):
+        if path.name in ("security_utils.py", "verify_source_builder.py"):
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        assert "access_token" not in text, f"{path.name} 仍包含 access_token"
+    for name in ("module-upload.yml", "module-promote.yml", "module-edit.yml", "module-unlist.yml", "temproot-upload.yml"):
+        text = (root / ".github" / "workflows" / name).read_text(encoding="utf-8")
+        assert "contents: read" in text and "sync-templates:" in text, f"{name} 未拆分最小权限模板同步任务"
+    upload_wf = (root / ".github" / "workflows" / "module-upload.yml").read_text(encoding="utf-8")
+    assert "0352c0a45bd22f80f6b26e485cd04da8047baa5de54865281fb9f89a4a7bcf2a" in upload_wf
+    assert "sha256sum -c -" in upload_wf
 
 
 def check_hot_toggle_rules() -> None:
@@ -601,4 +647,5 @@ if __name__ == "__main__":
     check_upload_identity_security()
     check_hot_toggle_rules()
     check_release_signing_rules()
+    check_security_hardening()
     print("源码构建器校验通过：Kotlin Xposed、Kotlin 原生插件、Java Xposed、编译期桩类排除、作用域与日志规范化、框架包名适配、上传 Root 安全检测、上传身份与附件下载安全、原始开源开发者更新授权、更新校验与已有模块保护、热切换规则回写、索引签名与密钥传递")

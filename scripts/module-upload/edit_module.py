@@ -20,6 +20,7 @@ import atomic_index as atomic
 import open_source
 import publish_module as pub
 import release_signing
+import security_utils
 import sync_review_index as scan
 import unlist_module as github
 
@@ -464,12 +465,12 @@ def main() -> int:
         print(json.dumps({"rejected": True, "moduleId": exc.module_id, "reason": exc.reason, "cleanup": cleanup}, ensure_ascii=False))
         return 0
     except pub.PublishError as exc:
-        github.github_comment(f"## 模块信息修改失败\n\n{exc}\n\n修正后可编辑本 Issue 重新触发。")
-        print(f"edit failed: {exc}", file=sys.stderr)
+        github.github_comment(f"## 模块信息修改失败\n\n{security_utils.safe_exception_text(exc)}\n\n修正后可编辑本 Issue 重新触发。")
+        print(f"edit failed: {security_utils.safe_exception_text(exc)}", file=sys.stderr)
         return 1
     except Exception as exc:  # noqa: BLE001 - workflow must report a clean status to the issue
-        github.github_comment(f"## 模块信息修改失败\n\n处理修改时出现异常：{exc}")
-        print(f"edit failed: {exc}", file=sys.stderr)
+        github.github_comment(f"## 模块信息修改失败\n\n处理修改时出现异常：{security_utils.safe_exception_text(exc)}")
+        print(f"edit failed: {security_utils.safe_exception_text(exc)}", file=sys.stderr)
         return 1
 
 

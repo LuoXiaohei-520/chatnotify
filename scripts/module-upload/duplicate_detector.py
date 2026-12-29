@@ -18,6 +18,7 @@ from urllib.parse import urlparse
 import requests
 
 import publish_module as base
+import release_signing
 
 STABLE_REPO = os.environ.get("DUP_STABLE_REPO", "LuoXiaohei520/chatnotify-modules").strip()
 STABLE_BRANCH = os.environ.get("DUP_STABLE_BRANCH", "master").strip()
@@ -255,7 +256,8 @@ def _read_index(repo: str, branch: str) -> list[dict[str, Any]]:
         try:
             response = requests.get(
                 f"{GITEE_API}/repos/{repo}/contents/modules.json",
-                params={"access_token": token, "ref": branch},
+                params={"ref": branch},
+                headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
                 timeout=45,
             )
             if response.status_code == 200:
@@ -275,8 +277,10 @@ def _read_index(repo: str, branch: str) -> list[dict[str, Any]]:
             raise base.PublishError(f"重复检测读取仓库索引失败：{repo}（HTTP {response.status_code}）")
         index = response.json()
     modules = index.get("modules") if isinstance(index, dict) else None
-    if not isinstance(modules, list):
+    if not isinstance(modules, list) or not isinstance(index, dict):
         raise base.PublishError(f"重复检测读取仓库索引无效：{repo}")
+    if not release_signing.verify_index(index):
+        raise base.PublishError(f"重复检测的仓库索引签名校验失败，已拒绝继续：{repo}")
     return [item for item in modules if isinstance(item, dict)]
 
 

@@ -257,13 +257,16 @@ def _fetch_gitee(link: str) -> bytes:
         data = _download(link, _is_gitee_download_url, f"开源链接附件 {parts[-1]}")
         return _validate_candidate(data, f"开源链接附件 {parts[-1]}")
     with tempfile.TemporaryDirectory(prefix="module-link-src-") as temp:
+        env = base.build_subprocess_env()
+        env["GIT_TERMINAL_PROMPT"] = "0"
         result = subprocess.run(
             ["git", "clone", "--depth", "1", f"https://gitee.com/{owner}/{repo}.git", temp],
             capture_output=True, text=True, timeout=180,
-            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+            env=env,
         )
         if result.returncode != 0:
-            detail = re.sub(r"\s+", " ", (result.stderr or result.stdout or "").strip())[:400]
+            raw_detail = (result.stderr or result.stdout or "").strip()
+            detail = re.sub(r"\s+", " ", base.security_utils.redact_secrets(raw_detail))[:400]
             raise base.PublishError(f"拉取 Gitee 仓库 {owner}/{repo} 失败：{detail}")
         data = _zip_repo(Path(temp))
     return _validate_candidate(data, "Gitee 仓库源码")

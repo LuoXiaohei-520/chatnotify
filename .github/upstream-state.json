@@ -1,13 +1,13 @@
 {
   "fucsuperx": {
-    "betaVersionCode": 40403,
-    "checkedAt": 1798570829,
+    "betaVersionCode": 40500,
+    "checkedAt": 1798570800,
     "headDate": "2026-12-29T17:49:33Z",
     "headMessage": "发布 4.5.0，新增状态栏防烧屏与应用名单，完善英文翻译",
     "headSha": "c7d517826bd6870ac3bf12876812ddad087c96d0",
-    "notifiedTag": "v4.5.0",
+    "notifiedTag": "",
     "repo": "LuZe0y/FucSuperX",
-    "syncedTag": "v4.4.1"
+    "syncedTag": "v4.5.0"
   },
   "iqoo-fan-rpm": {
     "checkedAt": 1798570834,

@@ -15,6 +15,7 @@ from urllib.parse import quote
 import atomic_index as atomic
 import publish_module as pub
 import release_signing
+import security_utils
 import unlist_module as github
 
 TITLE_RE = re.compile(r"^\[模块降级\]\s*(stable|beta):([A-Za-z0-9_-]{1,48})\s*$")
@@ -104,7 +105,9 @@ def historical_entries(sha: str) -> list[dict[str, Any]] | None:
         index = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise pub.PublishError(f"历史索引解析失败（{sha[:8]}）：{exc}") from exc
-    modules = index.get("modules") if isinstance(index, dict) else None
+    if not isinstance(index, dict) or not release_signing.verify_index(index):
+        return None
+    modules = index.get("modules")
     return modules if isinstance(modules, list) else None
 
 
@@ -143,6 +146,8 @@ def find_downgrade_target(
             None,
         )
         if entry is None or entry.get("versionCode") != code:
+            continue
+        if not release_signing.verify_module_entry(entry):
             continue
         restored = dict(entry)
         for key in ("uploader", "uploaderId", "maintainers", "developers"):
@@ -244,12 +249,14 @@ def main() -> int:
         print(json.dumps({"downgraded": module_id, "channel": channel, "from": current.get("versionCode"), "to": code}, ensure_ascii=False))
         return 0
     except pub.PublishError as exc:
-        github.github_comment(f"## 模块降级失败\n\n{exc}\n\n请确认模块编号、通道、目标版本代码和提交账号后重试。")
-        print(f"downgrade failed: {exc}", file=sys.stderr)
+        message = security_utils.safe_exception_text(exc)
+        github.github_comment(f"## 模块降级失败\n\n{message}\n\n请确认模块编号、通道、目标版本代码和提交账号后重试。")
+        print(f"downgrade failed: {message}", file=sys.stderr)
         return 1
     except Exception as exc:  # noqa: BLE001 - workflow must report a clean status to the issue
-        github.github_comment(f"## 模块降级失败\n\n处理降级时出现异常：{exc}")
-        print(f"downgrade failed: {exc}", file=sys.stderr)
+        message = security_utils.safe_exception_text(exc)
+        github.github_comment(f"## 模块降级失败\n\n处理降级时出现异常：{message}")
+        print(f"downgrade failed: {message}", file=sys.stderr)
         return 1
 
 

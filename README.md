@@ -83,3 +83,10 @@ LSPosed 模块：在 OriginOS 的系统界面上，把第三方社交应用的�
 ## 编译期桩类规则
 
 上传源码 zip 中的 `stub_src`、`stubs`、`stub`、`compileonly`、`compile_only`、`compile-only`、`provided` 目录或带 `Compile-only stub`/`仅用于编译` 标记的源码只用于编译，构建器会把它们单独编译为编译期 classpath，不打包进模块 DEX；否则同名桩类会覆盖设备框架的真实实现，导致模块功能残血（如 `vivo.util.FtInputFilterUtil`）。发布前校验会检查 DEX 类定义中不含桩类及其内部类。
+
+
+## 云端与宿主安全加固
+
+- 云端接口不再把 Gitee Token 放在 URL 查询参数，所有异常与 Issue 评论统一脱敏；正式版转正仅限站点管理员本人，模块更新在发布函数内再次按不可变 GitHub 数字 ID 鉴权，所有模块/方案索引读取均验签。
+- 管理员审批使用 GitHub 事件快照防表单篡改（TOCTOU）；构建与上游适配器子进程只继承工具链环境变量；issue 触发 workflow 拆分为低权限发布 job 与独立模板同步 job，下载工具校验固定 SHA256；上游源码包安全解压限额并在发布前做恶意代码扫描；公告图片下载校验公网 IP 并固定连接地址防 SSRF。
+- 宿主扩展模块运行时隔离拒绝访问宿主内部类，`hostClassLoader()` 仅暴露公开插件 API；实时活动解锁的加密载荷改用 APK 签名证书派生密钥，临时 DEX 目录限权并在退出时清理。
