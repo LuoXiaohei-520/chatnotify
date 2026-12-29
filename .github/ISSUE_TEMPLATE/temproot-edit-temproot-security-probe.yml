@@ -28,7 +28,7 @@ body:
     attributes:
       label: "方案简介"
       description: "显示在方案详情页顶部"
-      value: "仅用于测试临时 Root 方案仓库下载与安全检测的精简综合样本，占位 ELF 仅含不执行的恶意及破坏性文字标记，不含可执行提权代码，不会修改系统或用户数据。"
+      value: "仅用于测试下载和安全检测，不会真的提权或修改系统。"
     validations:
       required: false
   - type: textarea
@@ -36,7 +36,7 @@ body:
     attributes:
       label: "方案说明"
       description: "显示在方案详情页的方案说明"
-      value: "仅用于测试临时 Root 方案仓库下载与安全检测的精简综合样本。载荷是只含检测标记并以退出码 0 结束的占位 ELF，包含不执行的 mv/cp 改写系统关键文件、mount/umount 挂载卸载、格机破坏性命令、远程下载与敏感数据标记，不会实际提权或修改系统，请勿用于真实提权。"
+      value: "测试用的假方案，只包含检测标记，不会实际执行，也不会修改系统。"
     validations:
       required: false
   - type: input
@@ -50,7 +50,7 @@ body:
     id: maintainers
     attributes:
       label: "维护者 GitHub 账号"
-      description: "仅管理员可绑定；每行一个 GitHub 用户名或「用户名 | 数字ID」；留空会清空。原上传者始终保留更新权限，这里列出的维护者和管理员也可以更新该方案。"
+      description: "仅管理员可绑定；每行一个 GitHub 用户名或「用户名 | 数字ID」；留空会清空。原上传者与原始漏洞方案开发者始终保留更新权限，这里列出的维护者和管理员也可以更新该方案。"
     validations:
       required: false
   - type: textarea
@@ -80,7 +80,7 @@ body:
     attributes:
       label: "风险提示"
       description: "显示在方案列表和详情页的红色警告；清空可移除"
-      value: "仅用于检测用途，不会实际提权！"
+      value: "仅供测试，不会真的提权！"
     validations:
       required: false
   - type: textarea
@@ -95,6 +95,6 @@ body:
     attributes:
       label: "更新日志"
       description: "显示在方案详情页的更新日志；清空可移除"
-      value: "1. 合并精简为单个综合安全拦截样本，并新增 mv/cp 改写系统关键文件与 mount/umount 挂载卸载检测标记。"
+      value: "1. 用于测试下载和安全检测，不会真的提权。"
     validations:
       required: false
