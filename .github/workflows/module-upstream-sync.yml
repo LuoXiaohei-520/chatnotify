@@ -31,13 +31,14 @@ jobs:
         with:
           python-version: "3.12"
       - name: 安装依赖
-        run: python -m pip install --disable-pip-version-check requests
+        run: python -m pip install --disable-pip-version-check requests==2.32.3
       - name: 检查上游并自动适配校验
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
           MODULE_SIGNING_KEY: ${{ secrets.MODULE_SIGNING_KEY }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          VIRUSTOTAL_API_KEY: ${{ secrets.VIRUSTOTAL_API_KEY }}
           FORCE_ID: ${{ github.event.inputs.force_id }}
         run: python scripts/module-upstream/sync_upstream.py
       - name: 保存上游检查状态
