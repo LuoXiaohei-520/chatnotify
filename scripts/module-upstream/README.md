@@ -10,7 +10,7 @@
    - `publish_module.load_package` 与 `validate_meta`
    - 模块 id 与绑定模块一致，versionCode 必须大于当前版本
    - 存在并通过 `adapters/<模块id>_verify.py` 逐项自检
-6. 全部通过才自动发布到**测试版仓库** `chatnotify-modules-beta`（不直接覆盖正式版）；测试确认后由维护者在模块详情页转正。
+6. 全部通过才自动发布到**测试版仓库** `chatnotify-modules-beta`（不直接覆盖正式版）；测试确认后由站点管理员在模块详情页转正。
 7. 缺少适配器、快照未覆盖新版本、自检失败、构建或校验失败时，只创建/更新 `[上游更新待适配]` 或 `[上游分支更新]` Issue，并 @ 上传开发者，不发布模块包。
 
 上传自动绑定：
