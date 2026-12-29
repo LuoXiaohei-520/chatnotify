@@ -145,3 +145,9 @@
 - 必须签名的云端路径：`publish_module.py` 的 `publish`、`atomic_index.py` 的 `mutate_live_index` / `replace_module_entry` / `publish_admin_downgrade`、`edit_module.py`、`downgrade_module.py`、`promote_module.py`、`scripts/module-upstream/sync_upstream.py`、`temproot_admin.py`，以及临时 Root Gitee 仓库 `tools/auto_publish_scheme.py`（workflow 固定 SHA 必须指向已包含签名逻辑的版本）。
 - 所有会写索引或读取签名索引的 workflow（module-upload/edit/promote/unlist/downgrade/upstream-sync、temproot-upload/admin）必须传递 `MODULE_SIGNING_KEY: ${{ secrets.MODULE_SIGNING_KEY }}`；缺少密钥时必须报错拒绝发布，不能写回未签名索引。
 - 回归门禁：`verify_source_builder.py` 必须断言上述脚本包含签名调用、上述 workflow 传递 `MODULE_SIGNING_KEY`；发布后回读线上 `modules.json` / `schemes.json` 验证索引与条目签名通过。
+
+## 22. 源码构建器禁止把编译期桩类打进模块 DEX
+
+- 上传源码 zip 里可能存在只用于编译的桩类，例如 `stub_src/vivo/util/FtInputFilterUtil.java`（注释标明 `Compile-only stub`，真实实现位于目标设备框架）。这些桩类必须只参与编译，绝不能进入最终 `classes.dex`；否则会覆盖目标系统的真实 `vivo.util.FtInputFilterUtil`，使 `setInputFilter` 恒返回 `false`、`InputFilterListener.dispatchInputEvent` 为空实现，模块看似能装但功能残血（已发生事故：`com-gamecube-shoulderunlock` 1.11 的五操作过滤器被桩类盖掉，只剩旧注入兜底，物理触摸透传与同流合成失效；1.12 重新构建去除桩类后恢复完整五操作）。
+- `publish_module.py` 的 `build_source_package` 必须把 `stub_src`/`stubs`/`stub`/`compileonly`/`compile_only`/`compile-only`/`provided` 目录或含 `Compile-only stub`/`仅用于编译` 标记的源码分离出来，只编译到独立 `compile-only-stub.jar` 作为 javac/kotlinc 编译期 classpath 和 D8 `--lib`，不得加入主 `classes.jar` 或 DEX 输入；构建结束必须用 DEX `class_defs` 校验桩类（含内部类）没有定义进模块 DEX，否则直接报错拒绝发布。
+- 回归门禁：`scripts/module-upload/verify_source_builder.py` 的 `check_compile_only_stub_excluded` 必须用带 `stub_src/vivo/util/FtInputFilterUtil.java` 的 Java Xposed 源码包构建，断言主入口类与适配器存在、桩类及其内部类不在 DEX `class_defs` 中、主代码仍保留对外部真实框架类的引用；发布源码包后回读线上 DEX 与索引校验版本、size/md5 与桩类排除结果。任何源码构建器或上传流程改动都必须跑该回归，不能只看编译通过就发布。

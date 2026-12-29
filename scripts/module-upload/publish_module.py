@@ -2233,6 +2233,60 @@ def is_build_source_path(name: str, suffix: str) -> bool:
         return False
     return True
 
+# 只参与编译、绝不能打进模块 DEX 的桩类目录/标记。
+_COMPILE_ONLY_DIRS = {
+    "stub_src", "stubs", "stub", "compileonly", "compile_only", "compile-only",
+    "provided", "provided_src", "provided-src",
+}
+
+
+def is_compile_only_source(name: str, text: str = "") -> bool:
+    parts = [part.lower() for part in name.replace("\\", "/").split("/") if part]
+    if any(part in _COMPILE_ONLY_DIRS for part in parts[:-1]):
+        return True
+    lowered = text.lower()
+    return "compile-only stub" in lowered or "compile only stub" in lowered or "仅用于编译" in text
+
+
+def dex_defined_class_descriptors(data: bytes) -> set[str]:
+    """读取 DEX class_defs，得到真正被定义进包的类描述符（用于拦截桩类泄漏）。"""
+    if len(data) < 0x70 or data[:4] != b"dex\n":
+        return set()
+    u32 = lambda off: struct.unpack_from("<I", data, off)[0]
+    string_ids_off = u32(0x3C)
+    type_ids_off = u32(0x44)
+    class_defs_size = u32(0x60)
+    class_defs_off = u32(0x64)
+
+    def read_uleb(off: int) -> tuple[int, int]:
+        result = shift = 0
+        while off < len(data):
+            byte = data[off]
+            off += 1
+            result |= (byte & 0x7F) << shift
+            if not byte & 0x80:
+                break
+            shift += 7
+        return result, off
+
+    def string_at(index: int) -> str:
+        off = u32(string_ids_off + index * 4)
+        _, pos = read_uleb(off)
+        end = data.find(b"\x00", pos)
+        return data[pos:end if end >= 0 else len(data)].decode("utf-8", "replace")
+
+    def descriptor_at(type_index: int) -> str:
+        return string_at(u32(type_ids_off + type_index * 4))
+
+    defined: set[str] = set()
+    for index in range(class_defs_size):
+        entry = class_defs_off + index * 32
+        if entry + 32 > len(data):
+            break
+        defined.add(descriptor_at(u32(entry)))
+    return defined
+
+
 
 def select_entry_source_closure(
     source_bytes: dict[str, bytes], native_plugin: bool, xposed_entry: str
@@ -2314,20 +2368,30 @@ def build_source_package(raw_bytes: bytes) -> tuple[dict[str, Any], bytes]:
             name for name in archive.namelist()
             if name and not name.endswith("/") and not name.startswith("__MACOSX/")
         ]
-        source_bytes = {
+        all_source_bytes = {
             name: archive.read(name)
             for name in names
             if is_build_source_path(name, ".java") or is_build_source_path(name, ".kt")
         }
-        if not source_bytes:
+        if not all_source_bytes:
             if any(name.lower().endswith(".kt") for name in names):
                 raise PublishError("源码包里没有可用于构建的 Kotlin 源码文件")
             raise PublishError("源码包里没有找到 Java 或 Kotlin 源码文件")
         source_texts = {
-            name: data.decode("utf-8", "replace") for name, data in source_bytes.items()
+            name: data.decode("utf-8", "replace") for name, data in all_source_bytes.items()
         }
         meta_info = read_source_metadata(archive, names, source_texts)
-    native_plugin = any("ChatNotifyPlugin" in text for text in source_texts.values())
+    compile_only_bytes = {
+        name: data for name, data in all_source_bytes.items()
+        if is_compile_only_source(name, source_texts.get(name, ""))
+    }
+    source_bytes = {name: data for name, data in all_source_bytes.items() if name not in compile_only_bytes}
+    if not source_bytes:
+        raise PublishError("源码包里只有编译期桩类，没有模块源码")
+    compile_texts = {
+        name: data.decode("utf-8", "replace") for name, data in source_bytes.items()
+    }
+    native_plugin = any("ChatNotifyPlugin" in text for text in compile_texts.values())
     xposed_entry = str(meta_info.get("xposedEntry") or "").strip()
     if not native_plugin and not xposed_entry:
         raise PublishError("源码里没有找到 ChatNotifyPlugin 或 IXposedHookLoadPackage 入口，无法构建模块")
@@ -2335,10 +2399,10 @@ def build_source_package(raw_bytes: bytes) -> tuple[dict[str, Any], bytes]:
     android_jar = find_android_jar()
     javac = find_build_tool("javac", "构建源码包")
     d8 = find_build_tool("d8", "构建源码包")
-    has_kotlin = any(name.lower().endswith(".kt") for name in source_bytes)
+    has_kotlin = any(name.lower().endswith(".kt") for name in (*source_bytes, *compile_only_bytes))
     compile_bytes = (
         select_entry_source_closure(source_bytes, native_plugin, xposed_entry)
-        if has_kotlin else source_bytes
+        if any(name.lower().endswith(".kt") for name in source_bytes) else source_bytes
     )
     with tempfile.TemporaryDirectory(prefix="chatnotify-src-") as temp:
         root = Path(temp)
@@ -2390,6 +2454,39 @@ def build_source_package(raw_bytes: bytes) -> tuple[dict[str, Any], bytes]:
                 encoding="utf-8",
             )
 
+        stub_sources = root / "stub-sources"
+        for name, data in compile_only_bytes.items():
+            target = stub_sources.joinpath(*[part for part in Path(name).parts if part not in ("", ".", "..")])
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        stub_classes = root / "stub-classes"
+        stub_jar = root / "compile-only-stub.jar"
+        stub_class_descriptors: set[str] = set()
+        if compile_only_bytes:
+            stub_classes.mkdir()
+            stub_java_files = sorted(str(path) for path in stub_sources.rglob("*.java"))
+            stub_kotlin_files = sorted(str(path) for path in stub_sources.rglob("*.kt"))
+            if stub_kotlin_files:
+                kotlinc = find_build_tool("kotlinc", "编译编译期 Kotlin 桩类")
+                kotlin_stdlib = find_kotlin_stdlib(kotlinc)
+                run_build_command([
+                    kotlinc, "-jvm-target", "1.8",
+                    "-classpath", f"{android_jar}:{kotlin_stdlib}",
+                    "-d", str(stub_classes), *stub_kotlin_files, *stub_java_files,
+                ], "编译编译期 Kotlin 桩类")
+            if stub_java_files:
+                run_build_command([
+                    javac, "-encoding", "UTF-8", "-source", "8", "-target", "8",
+                    "-bootclasspath", android_jar, "-classpath", android_jar,
+                    "-d", str(stub_classes), *stub_java_files,
+                ], "编译编译期桩类")
+            with zipfile.ZipFile(stub_jar, "w") as jar:
+                for path in sorted(stub_classes.rglob("*.class")):
+                    rel = path.relative_to(stub_classes).as_posix()
+                    jar.write(path, rel)
+                    stub_class_descriptors.add("L" + rel[:-6] + ";")
+        stub_classpath = f":{stub_jar}" if compile_only_bytes else ""
+
         java_files = sorted(str(path) for path in sources.rglob("*.java"))
         kotlin_files = sorted(str(path) for path in sources.rglob("*.kt"))
         classes_dir = root / "classes"
@@ -2399,7 +2496,7 @@ def build_source_package(raw_bytes: bytes) -> tuple[dict[str, Any], bytes]:
             kotlin_stdlib = find_kotlin_stdlib(kotlinc)
             kotlin_classes = root / "kotlin-classes"
             kotlin_classes.mkdir()
-            kotlin_classpath = f"{android_jar}:{api_jar}:{kotlin_stdlib}"
+            kotlin_classpath = f"{android_jar}:{api_jar}:{kotlin_stdlib}{stub_classpath}"
             run_build_command([
                 kotlinc, "-jvm-target", "1.8",
                 "-classpath", kotlin_classpath,
@@ -2419,7 +2516,7 @@ def build_source_package(raw_bytes: bytes) -> tuple[dict[str, Any], bytes]:
         else:
             run_build_command([
                 javac, "-encoding", "UTF-8", "-source", "8", "-target", "8",
-                "-bootclasspath", android_jar, "-classpath", f"{android_jar}:{api_jar}",
+                "-bootclasspath", android_jar, "-classpath", f"{android_jar}:{api_jar}{stub_classpath}",
                 "-d", str(classes_dir), *java_files,
             ], "编译源码包")
         classes_jar = root / "classes.jar"
@@ -2431,8 +2528,11 @@ def build_source_package(raw_bytes: bytes) -> tuple[dict[str, Any], bytes]:
         dex_inputs = [str(classes_jar)]
         if kotlin_files:
             dex_inputs.append(kotlin_stdlib)
+        d8_libs = ["--lib", android_jar, "--lib", str(api_jar)]
+        if compile_only_bytes:
+            d8_libs.extend(["--lib", str(stub_jar)])
         run_build_command([
-            d8, "--min-api", "29", "--lib", android_jar, "--lib", str(api_jar),
+            d8, "--min-api", "29", *d8_libs,
             "--output", str(dex_dir), *dex_inputs,
         ], "转换 DEX")
         dex_path = dex_dir / "classes.dex"
@@ -2441,6 +2541,9 @@ def build_source_package(raw_bytes: bytes) -> tuple[dict[str, Any], bytes]:
         if any(path.name != "classes.dex" for path in dex_dir.glob("classes*.dex")):
             raise PublishError("源码编译后的 DEX 超过单文件上限（65536 方法）")
         dex = dex_path.read_bytes()
+        leaked_stubs = stub_class_descriptors & dex_defined_class_descriptors(dex)
+        if leaked_stubs:
+            raise PublishError("编译期桩类被错误打包进模块 DEX：" + "、".join(sorted(leaked_stubs)))
 
     if native_plugin:
         entry = choose_plugin_entry(detect_plugin_entries(dex))

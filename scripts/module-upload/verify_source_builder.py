@@ -230,6 +230,87 @@ def check_legacy_xposed_apk() -> None:
     assert pm.dex_has_class(dex, pm.LEGACY_XPOSED_ENTRY)
 
 
+def check_compile_only_stub_excluded() -> None:
+    """编译期桩类只能用于编译，绝不能打进模块 DEX（否则运行时覆盖系统真实实现）。"""
+    assert pm.is_compile_only_source("Demo/stub_src/vivo/util/FtInputFilterUtil.java", "")
+    assert pm.is_compile_only_source("Demo/provided/Foo.java", "")
+    assert not pm.is_compile_only_source("Demo/src/com/example/DemoHook.java", "class DemoHook {}")
+    files = {
+        "Demo/AndroidManifest.xml": """<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.stubtest"
+    android:versionCode="13"
+    android:versionName="1.12">
+    <application android:label="@string/app_name">
+        <meta-data android:name="xposeddescription" android:value="@string/xposed_description" />
+        <meta-data android:name="xposedscope" android:resource="@array/xposed_scope" />
+    </application>
+</manifest>
+""",
+        "Demo/assets/xposed_init": "com.example.stubtest.StubHook\n",
+        "Demo/res/values/strings.xml": """<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">桩类测试</string>
+    <string name="xposed_description">编译期桩类不能进 DEX</string>
+    <string-array name="xposed_scope"><item>com.vivo.gamecube</item></string-array>
+</resources>
+""",
+        "Demo/src/com/example/stubtest/StubHook.java": """package com.example.stubtest;
+
+import android.view.InputEvent;
+import de.robv.android.xposed.IXposedHookLoadPackage;
+import de.robv.android.xposed.callbacks.XC_LoadPackage;
+import vivo.util.FtInputFilterUtil;
+
+public class StubHook implements IXposedHookLoadPackage {
+    private final FtInputFilterUtil util = new FtInputFilterUtil(null, null);
+    private final FtInputFilterUtil.InputFilterListener listener = new FtInputFilterUtil.InputFilterListener() {
+        @Override
+        public void onInputEvent(InputEvent event, int policyFlags) {
+        }
+    };
+
+    @Override
+    public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
+        util.setInputFilter(listener);
+    }
+}
+""",
+        "Demo/stub_src/vivo/util/FtInputFilterUtil.java": """package vivo.util;
+
+import android.content.Context;
+import android.os.Looper;
+import android.view.InputEvent;
+
+/** Compile-only stub for vivo framework class. */
+public class FtInputFilterUtil {
+    public FtInputFilterUtil(Context context, Looper looper) {
+    }
+
+    public boolean setInputFilter(InputFilterListener listener) {
+        return false;
+    }
+
+    public static abstract class InputFilterListener {
+        public abstract void onInputEvent(InputEvent event, int policyFlags);
+    }
+}
+""",
+    }
+    meta, dex = pm.build_source_package(make_zip(files))
+    assert meta["id"] == "com-example-stubtest" and meta["versionCode"] == 13, meta
+    classes = pm.dex_defined_class_descriptors(dex)
+    assert "Lcom/example/stubtest/StubHook;" in classes, "主入口类必须打进 DEX"
+    assert "Lcom/chatnotify/compat/XposedPluginAdapter;" in classes
+    assert "Lvivo/util/FtInputFilterUtil;" not in classes, "编译期桩类不能定义进 DEX"
+    assert "Lvivo/util/FtInputFilterUtil$InputFilterListener;" not in classes, "桩类内部类不能定义进 DEX"
+    assert b"Lvivo/util/FtInputFilterUtil;" in dex, "主代码必须保留对真实框架类的引用"
+    root = Path(__file__).resolve().parents[2]
+    for path in ("AGENTS.md", ".github/copilot-instructions.md", "scripts/module-upstream/FIX_LESSONS.md"):
+        text = (root / path).read_text(encoding="utf-8")
+        assert "编译期桩类" in text and "FtInputFilterUtil" in text, f"{path} 缺少编译期桩类回归规则"
+
+
 def check_scope_and_changelog_normalization() -> None:
     meta = {
         "id": "com-example-scope",
@@ -512,6 +593,7 @@ if __name__ == "__main__":
     check_xposed_kotlin()
     check_native_kotlin()
     check_java_xposed()
+    check_compile_only_stub_excluded()
     check_legacy_xposed_apk()
     check_scope_and_changelog_normalization()
     check_adapter_framework_package()
@@ -519,4 +601,4 @@ if __name__ == "__main__":
     check_upload_identity_security()
     check_hot_toggle_rules()
     check_release_signing_rules()
-    print("源码构建器校验通过：Kotlin Xposed、Kotlin 原生插件、Java Xposed、作用域与日志规范化、框架包名适配、上传 Root 安全检测、上传身份与附件下载安全、原始开源开发者更新授权、更新校验与已有模块保护、热切换规则回写、索引签名与密钥传递")
+    print("源码构建器校验通过：Kotlin Xposed、Kotlin 原生插件、Java Xposed、编译期桩类排除、作用域与日志规范化、框架包名适配、上传 Root 安全检测、上传身份与附件下载安全、原始开源开发者更新授权、更新校验与已有模块保护、热切换规则回写、索引签名与密钥传递")

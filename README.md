@@ -79,3 +79,7 @@ LSPosed 模块：在 OriginOS 的系统界面上，把第三方社交应用的�
 ## 热切换模块规则
 
 声明支持热切换的扩展模块，总开关、模块内单应用开关和各设置开关必须原地热停用、热恢复，不能靠杀进程或重启作用域第三方应用冒充立即生效。停用后从后台切回不得卡死；关闭时还原原生底栏、顶栏、模糊、边距等界面并保留快照，重开时立即恢复；详见 `AGENTS.md` 第 18 条与 `scripts/module-upstream/FIX_LESSONS.md` 第 20 条。
+
+## 编译期桩类规则
+
+上传源码 zip 中的 `stub_src`、`stubs`、`stub`、`compileonly`、`compile_only`、`compile-only`、`provided` 目录或带 `Compile-only stub`/`仅用于编译` 标记的源码只用于编译，构建器会把它们单独编译为编译期 classpath，不打包进模块 DEX；否则同名桩类会覆盖设备框架的真实实现，导致模块功能残血（如 `vivo.util.FtInputFilterUtil`）。发布前校验会检查 DEX 类定义中不含桩类及其内部类。
