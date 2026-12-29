@@ -99,7 +99,7 @@ body:
     attributes:
       label: "更新日志"
       description: "每行一条，提交后自动编号；清空可移除"
-      value: "1. 修复总开关关闭后进入作用域应用会卡死的问题。\n2. 修复重新打开总开关后液态底栏和顶栏不能立即恢复的问题。\n3. 修复应用列表单个开关关闭后不能立即停用的问题。"
+      value: "1. 新增微信读书、番茄免费小说的液态玻璃适配。\n2. 渐变模糊效果回归。\n3. 哔哩哔哩搜索页的设计创意来自 @天才猫猫。\n4. 调整了部分应用的控件。\n5. 适配系统版本 小米澎湃 OS 4.0.6、4.0.8\n6. 感谢 喵鲨 开发并开源 Glasmio。\n7. Added Liquid Glass support for WeRead and Fanqie Novel.\n8. Brought back gradient blur.\n9. The Bilibili search page design was inspired by an idea from @天才猫猫.\n10. Refined controls in several apps.\n11. Supported system versions Xiaomi HyperOS 4.0.6 and 4.0.8\n12. Thanks to 喵鲨 for creating and open-sourcing Glasmio."
     validations:
       required: false
   - type: textarea

@@ -98,7 +98,7 @@ body:
     attributes:
       label: "更新日志"
       description: "每行一条，提交后自动编号；清空可移除"
-      value: "1. 支持热切换与热卸载，开关或删除模块后立即清理界面，无需重启对应应用。"
+      value: "1. 同步上游 iqoo-fan-rpm 1.2.6。"
     validations:
       required: false
   - type: textarea

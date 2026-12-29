@@ -99,7 +99,7 @@ body:
     attributes:
       label: "更新日志"
       description: "每行一条，提交后自动编号；清空可移除"
-      value: "1. 修复模块不生效的问题，恢复原子岛右侧歌词显示。"
+      value: "1. 如无下游提交合并，则停止维护通知仍有效\n2. 音乐 App 进程内钩子：在音乐 App 进程内挂钩 MediaSession 元数据、播放状态与媒体通知，把歌名、歌手跨进程送到原子岛进程。覆盖网易云音乐、QQ 音乐、酷狗音乐、酷狗概念版、vivo 音乐、i 音乐、酷我音乐（com.kuwo.kwmusic、cn.kuwo.player）。\n3. 播放器元数据兜底读取：岛进程取不到元数据时，主动读取活动 MediaSession 与媒体通知补齐歌名，并按播放器判断通知里哪一项是歌名。\n4. 播放守护：无歌名、无歌手、无歌词、无广播元数据时不再刷新注入，同时收起注入内容、恢复岛原始文字。\n5. 歌名校验：与当前句、下一句或歌词表里任意一句完全相同的文本不作为歌名使用，每个播放器只保留最近一次确认有效的歌名。\n6. 诊断日志：写入 /sdcard/Android/media/com.dsh.atomiclyric/diag.log，单文件上限 512KB，同样内容 10 秒内不重复写。\n7. 歌名被歌词覆盖：酷狗会把歌词放进通知标题，被当成歌名，来回切换酷狗与网易云时互相覆盖。改为播放器元数据优先、通知仅作兜底，酷狗优先取副标题与正文；歌名按播放器归属记住，切换播放器或切歌时不再互相覆盖。\n8. 歌名过期回落成歌词：元数据 15 秒过期后回落成歌词文本的问题，改为播放中每 15 秒续期一次。\n9. 通知钩子取不到 Context：改为直接使用 notify 调用参数里的 Context，不再只依赖当前 Application。\n10. 无播放时不收起注入：无歌名、无歌词时注入内容残留在岛上，现在会收起并恢复岛原始文字。\n11. 作用域扩充\n12. 网易云音乐：com.netease.cloudmusic\n13. QQ 音乐：com.tencent.qqmusic\n14. 酷狗音乐：com.kugou.android\n15. 酷狗概念版：com.kugou.android.lite\n16. vivo 音乐：com.android.mediacenter\n17. i 音乐：com.bbk.iqoo.music\n18. 酷我音乐：com.kuwo.kwmusic / cn.kuwo.player\n19. vivo 音乐组件：com.vivo.musicwidgetmix\n20. 音乐包判定：补充酷狗概念版 com.kugou.android.lite，移除喜马拉雅 com.ximalaya.ting.android。"
     validations:
       required: false
   - type: textarea
