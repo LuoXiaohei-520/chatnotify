@@ -187,7 +187,10 @@ def is_trusted_archive_url(url: str, redirect: bool = False) -> bool:
     if host == "api.github.com":
         return bool(re.match(r"^/repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/zipball(?:/|$)", path))
     if host == "codeload.github.com":
-        return bool(re.match(r"^/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(?:zip|tar)/(?:refs/)?", path))
+        return bool(re.match(
+            r"^/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(?:legacy\.(?:zip|tar\.gz)|(?:zip|tar)/(?:refs/)?)",
+            path,
+        ))
     if host in GITHUB_ARCHIVE_HOSTS:
         return redirect or host == "github.com"
     return False
