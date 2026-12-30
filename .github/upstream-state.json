@@ -1,7 +1,7 @@
 {
   "fucsuperx": {
     "betaVersionCode": 40500,
-    "checkedAt": 1798570800,
+    "checkedAt": 1798592903,
     "headDate": "2026-12-29T17:49:33Z",
     "headMessage": "发布 4.5.0，新增状态栏防烧屏与应用名单，完善英文翻译",
     "headSha": "c7d517826bd6870ac3bf12876812ddad087c96d0",
@@ -10,7 +10,7 @@
     "syncedTag": "v4.5.0"
   },
   "iqoo-fan-rpm": {
-    "checkedAt": 1798570834,
+    "checkedAt": 1798592905,
     "headDate": "2026-12-13T05:52:19Z",
     "headMessage": "更新 LICENSE",
     "headSha": "c04d46dc0773477e111e6fb98be6c47b8ee879c0",
@@ -19,7 +19,7 @@
     "syncedTag": "v1.2.6"
   },
   "origin-atomiclyric": {
-    "checkedAt": 1798570832,
+    "checkedAt": 1798592904,
     "headDate": "2026-12-09T10:30:50Z",
     "headMessage": "feat: ship the full GPL-3.0 text inside the app",
     "headSha": "05821046ec03e31c69e152e4d92f50cda8457567",
@@ -29,7 +29,7 @@
   },
   "origin-notify-island": {
     "betaVersionCode": 20010,
-    "checkedAt": 1798570833,
+    "checkedAt": 1798592905,
     "headDate": "2026-11-29T09:50:32Z",
     "headMessage": "Update README with additional update information",
     "headSha": "23f4091461ea6e9a934546d70886b12b50532ed2",
@@ -38,7 +38,7 @@
     "syncedTag": "2.0.10"
   },
   "originmodifier": {
-    "checkedAt": 1798570830,
+    "checkedAt": 1798592904,
     "headDate": "2026-12-17T03:19:44Z",
     "headMessage": "Release OriginModifier 0.4.22",
     "headSha": "844fd06eef2a947789eacca2f4e0d4881c518ab6",
