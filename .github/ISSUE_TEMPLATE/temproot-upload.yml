@@ -13,7 +13,7 @@ body:
     id: package
     attributes:
       label: 方案源码 / APK / 方案包
-      description: 上传源码 zip、APK 或方案包；多个内核按「支持的内核」顺序逐个上传。
+      description: 上传源码 zip、APK 或方案包；多个内核按「支持的内核」顺序逐个上传。可带 cleanup.sh 清理脚本（只允许停止本方案进程、删除 /data/local/tmp 下残留文件）。
       placeholder: 点这里上传文件，完成后保留链接。
     validations:
       required: true
