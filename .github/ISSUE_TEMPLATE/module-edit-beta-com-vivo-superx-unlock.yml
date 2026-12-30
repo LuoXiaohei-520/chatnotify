@@ -36,7 +36,7 @@ body:
     id: developer
     attributes:
       label: "开发者"
-      value: "对话通知"
+      value: "酷安：@小芳数码"
     validations:
       required: false
   - type: textarea
@@ -44,6 +44,7 @@ body:
     attributes:
       label: "开发者关注链接"
       description: "每行一个链接；清空可移除"
+      value: "https://www.coolapk.com/u/29628826"
     validations:
       required: false
   - type: textarea
@@ -58,7 +59,7 @@ body:
     attributes:
       label: "支持的系统版本"
       description: "每行一条；清空可移除"
-      value: "OriginOS 7"
+      value: "OriginOS 7及以上"
     validations:
       required: false
   - type: textarea
@@ -95,7 +96,7 @@ body:
     attributes:
       label: "更新日志"
       description: "每行一条，提交后自动编号；清空可移除"
-      value: "1. 新增「开放所有应用」按钮，点击后通过 ADB 把本机已安装应用加入原子通知白名单。"
+      value: "1. 首个版本"
     validations:
       required: false
   - type: textarea
