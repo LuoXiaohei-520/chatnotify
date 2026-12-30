@@ -90,3 +90,11 @@ LSPosed 模块：在 OriginOS 的系统界面上，把第三方社交应用的�
 - 云端接口不再把 Gitee Token 放在 URL 查询参数，所有异常与 Issue 评论统一脱敏；正式版转正仅限站点管理员本人，模块更新在发布函数内再次按不可变 GitHub 数字 ID 鉴权，所有模块/方案索引读取均验签。
 - 管理员审批使用 GitHub 事件快照防表单篡改（TOCTOU）；构建与上游适配器子进程只继承工具链环境变量；issue 触发 workflow 拆分为低权限发布 job 与独立模板同步 job，下载工具校验固定 SHA256；上游源码包安全解压限额并在发布前做恶意代码扫描；公告图片下载校验公网 IP 并固定连接地址防 SSRF。
 - 宿主扩展模块运行时隔离拒绝访问宿主内部类，`hostClassLoader()` 仅暴露公开插件 API；实时活动解锁的加密载荷改用 APK 签名证书派生密钥，临时 DEX 目录限权并在退出时清理。
+
+
+## 云端发布链路安全加固
+
+- 上传源码构建拒绝绝对路径、盘符与 `..` 穿越，包名与 `namespace` 必须为合法 Java 包名；所有源码和生成的 `BuildConfig.java` 只能写入临时目录内。
+- 云端模块包、`classes.dex`、`module.json` 上限与客户端统一为 16MB、12MB、256KB；`module.json` 只保留公开字段白名单，未知字段剔除；模块索引整份不超过 2MB、单条不超过 256KB，发布/编辑/转正/降级/下架写入前都会校验。
+- 公告图片必须镜像到官方仓库 `announcement-images` 的固定提交链接，线上索引只接受官方固定提交 URL；下架与转正只按模块编号归属清理图片，不再按 `preview` 任意路径删除。
+- 云端上传黑名单/驳回异常链路补齐 `json` 与 `security_utils` 导入；宿主 `SafeNet` 拒绝非标准端口（https 仅 443、http 仅 80）。回归门禁见 `scripts/module-upload/verify_source_builder.py` 的 `check_cloud_hardening_round`。

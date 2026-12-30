@@ -48,3 +48,6 @@
 
 
 23. 云端与宿主安全加固：Gitee API 必须用 Authorization 请求头，禁止 URL access_token；异常/Issue 评论统一脱敏；publish() 做二次更新鉴权，查重/下架/降级/模板同步索引验签；正式版转正仅限管理员本人且 App 测试版详情页仅管理员显示转正入口；审批用 GITHUB_EVENT_PATH 事件快照防 TOCTOU；构建/适配器/git 子进程使用最小环境变量；issue workflow 顶层 `contents: read` + `issues: write`，仅独立 sync-templates job 申请 contents: write，Kotlin 编译器校验固定 SHA256；上游同步安全解压限额、适配器去敏、发布前本地扫描+VirusTotal；公告图片 DNS 全公网 IP 校验与固定 IP HTTPS（防 DNS 重绑定 SSRF）；宿主 PluginApiLoader/hostClassLoader 拒绝内部包、SystemServerTargetLoader 不回退宿主加载器；SuperXAllUnlock 用签名证书派生密钥，临时 DEX 用 700 随机目录并清理。`verify_source_builder.py` 的 `check_security_hardening` 必须覆盖以上规则。
+
+
+24. 云端发布链路安全加固：源码构建必须用 `normalize_source_name` / `source_target` 拒绝绝对路径、盘符、`..` 和越界写入，`package`/`namespace` 必须通过 Java 包名正则校验；云端模块包/`classes.dex`/`module.json` 上限与客户端对齐为 16MB/12MB/256KB，`duplicate_detector.py` 与各脚本提示同步；`validate_meta` 只保留公开元数据白名单字段，未知字段剔除，发布输出字段不信任输入；`encode_index` 限制整份索引 2MB、`ensure_index_entry_size` 限制单条 256KB，`atomic_index.mutate_live_index` 写入前再次检查；`auto_publish_module.py` 显式 `import json`，`blocklist.py` 显式 `import security_utils`；公告图片只接受官方仓库 `announcement-images` 的固定 40 位提交 URL，其他 Gitee/GitHub 图片必须下载镜像后再入库，`validate_images` 拒绝非固定链接；下架/转正禁止按 `preview` 任意路径删图，只按 `module_image_paths(module_id)` 清理；宿主 `SafeNet.validateUrl()` 拒绝非标准端口（https 仅 443、http 仅 80）；`verify_source_builder.py` 的 `check_cloud_hardening_round` 必须覆盖以上全部回归。

@@ -46,8 +46,20 @@ ENTRY_RE = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$.]*$")
 SCOPE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+$")
 URL_RE = re.compile(r"https?://[^\s<>\"'\)]+")
 MAX_UPLOAD_BYTES = 80 * 1024 * 1024
-MAX_MODULE_BYTES = 20 * 1024 * 1024
-MAX_DEX_BYTES = 20 * 1024 * 1024
+MAX_MODULE_BYTES = 16 * 1024 * 1024
+MAX_DEX_BYTES = 12 * 1024 * 1024
+MAX_MODULE_JSON_BYTES = 256 * 1024
+MAX_META_BYTES = MAX_MODULE_JSON_BYTES
+MAX_INDEX_BYTES = 2 * 1024 * 1024
+MAX_INDEX_ENTRY_BYTES = 256 * 1024
+JAVA_PACKAGE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$")
+ALLOWED_META_FIELDS = frozenset({
+    "applyHint", "author", "authorLinks", "description", "developers", "devices",
+    "entry", "hotOff", "hotToggle", "id", "maintainers", "minHost", "name",
+    "openSource", "pages", "permissions", "preview", "scope", "scopeNames",
+    "scopeVersions", "settings", "summary", "systems", "updateLog", "uploader",
+    "uploaderId", "upstreamUrl", "version", "versionCode",
+})
 CHATNOTIFY_PLUGIN_DESC = "Lcom/liquidglass/chatnotify/plugin/ChatNotifyPlugin;"
 OWNER_LOGIN = "LuoXiaohei-520"
 OWNER_ID = "364814996"
@@ -641,10 +653,10 @@ def download_attachment(url: str, gh_token: str = "") -> bytes:
 
 
 def parse_module_files(meta_bytes: bytes, dex: bytes) -> tuple[dict[str, Any], bytes]:
-    if len(meta_bytes) > 2 * 1024 * 1024:
-        raise PublishError("module.json 超过 2MB 上限")
+    if len(meta_bytes) > MAX_MODULE_JSON_BYTES:
+        raise PublishError("module.json 超过 256KB 上限")
     if len(dex) > MAX_DEX_BYTES:
-        raise PublishError("classes.dex 超过 20MB 上限")
+        raise PublishError("classes.dex 超过 12MB 上限")
     if not dex.startswith(b"dex\n"):
         raise PublishError("classes.dex 不是有效的 dex 文件")
     try:
@@ -660,16 +672,16 @@ def parse_module_files(meta_bytes: bytes, dex: bytes) -> tuple[dict[str, Any], b
 
 def load_package(raw_zip: bytes) -> tuple[dict[str, Any], bytes]:
     if not raw_zip or len(raw_zip) > MAX_MODULE_BYTES:
-        raise PublishError("模块包为空或超过 20MB 上限")
+        raise PublishError("模块包为空或超过 16MB 上限")
     try:
         with zipfile.ZipFile(io.BytesIO(raw_zip)) as archive:
             infos = {info.filename: info for info in archive.infolist() if not info.is_dir()}
             if "module.json" not in infos or "classes.dex" not in infos:
                 raise PublishError("模块包根目录必须同时包含 module.json 和 classes.dex")
-            if infos["module.json"].file_size > 2 * 1024 * 1024:
-                raise PublishError("module.json 超过 2MB 上限")
+            if infos["module.json"].file_size > MAX_MODULE_JSON_BYTES:
+                raise PublishError("module.json 超过 256KB 上限")
             if infos["classes.dex"].file_size > MAX_DEX_BYTES:
-                raise PublishError("classes.dex 超过 20MB 上限")
+                raise PublishError("classes.dex 超过 12MB 上限")
             meta_bytes = archive.read("module.json")
             dex = archive.read("classes.dex")
     except zipfile.BadZipFile:
@@ -1025,10 +1037,12 @@ def apk_to_package(apk_bytes: bytes) -> tuple[dict[str, Any], bytes]:
         if extra_dex:
             raise PublishError("APK 里有多个 dex（classes.dex、classes2.dex…），扩展模块目前只支持单个 classes.dex")
         if infos["classes.dex"].file_size > MAX_DEX_BYTES:
-            raise PublishError("classes.dex 超过 20MB 上限")
+            raise PublishError("classes.dex 超过 12MB 上限")
         dex = archive.read("classes.dex")
         base: dict[str, Any] = {}
         if "assets/module.json" in infos:
+            if infos["assets/module.json"].file_size > MAX_MODULE_JSON_BYTES:
+                raise PublishError("APK 里的 assets/module.json 超过 256KB 上限")
             try:
                 parsed = json.loads(archive.read("assets/module.json").decode("utf-8-sig"))
             except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -2241,14 +2255,42 @@ def build_legacy_apk_dex(original_dex: bytes, xposed_entry: str) -> bytes:
         return dex_path.read_bytes()
 
 
+def normalize_source_name(name: str) -> str:
+    """校验源码 zip 条目路径，拒绝绝对路径、盘符和 ..，返回用于写入临时目录的相对路径。"""
+    raw = str(name).replace("\\", "/")
+    if not raw or "\x00" in raw or raw.startswith("/") or re.match(r"^[A-Za-z]:", raw):
+        raise PublishError("源码包中存在非法路径")
+    parts = [part for part in raw.split("/") if part not in ("", ".")]
+    if not parts or any(part == ".." for part in parts):
+        raise PublishError("源码包中存在非法路径")
+    return "/".join(parts)
+
+
+def source_target(root: Path, name: str) -> Path:
+    normalized = normalize_source_name(name)
+    target = root.joinpath(*normalized.split("/"))
+    root_resolved = root.resolve()
+    target_resolved = target.resolve(strict=False)
+    if root_resolved not in target_resolved.parents:
+        raise PublishError("源码包路径越出临时目录")
+    return target
+
+
+def validate_java_package(value: str, label: str = "package/namespace") -> str:
+    if value and not JAVA_PACKAGE_RE.fullmatch(value):
+        raise PublishError(f"源码包的 {label} 不合法")
+    return value
+
+
 def is_build_source_path(name: str, suffix: str) -> bool:
     if not name.lower().endswith(suffix):
         return False
-    normalized = "/" + name.replace("\\", "/")
+    normalized = "/" + normalize_source_name(name)
     parts = [part for part in normalized.split("/") if part]
-    if any(part in ("build", ".gradle", ".idea", ".git") for part in parts[:-1]):
+    lowered = normalized.lower()
+    if any(part.lower() in ("build", ".gradle", ".idea", ".git") for part in parts[:-1]):
         return False
-    if "/de/robv/android/xposed/" in normalized or "/com/chatnotify/compat/" in normalized:
+    if "/de/robv/android/xposed/" in lowered or "/com/chatnotify/compat/" in lowered:
         return False
     return True
 
@@ -2360,8 +2402,16 @@ def find_kotlin_stdlib(kotlinc: str) -> str:
 
 
 def build_config_source(package: str, meta_info: dict[str, Any]) -> str:
-    version_name = str(meta_info.get("version") or "1.0.0").replace("\\", "\\\\").replace('"', '\\"')
+    validate_java_package(package)
+    version_name = (
+        str(meta_info.get("version") or "1.0.0")
+        .replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+    )
     application_id = str(meta_info.get("package") or package).replace("\\", "\\\\").replace('"', '\\"')
+    validate_java_package(application_id, "package")
     version_code = int(meta_info.get("versionCode") or 1)
     return (
         f"package {package};\n"
@@ -2447,8 +2497,7 @@ def build_source_package(raw_bytes: bytes) -> tuple[dict[str, Any], bytes]:
 
         sources = root / "sources"
         for name, data in compile_bytes.items():
-            rel = Path(name)
-            target = sources.joinpath(*[part for part in rel.parts if part not in ("", ".", "..")])
+            target = source_target(sources, name)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
         if not native_plugin:
@@ -2460,13 +2509,21 @@ def build_source_package(raw_bytes: bytes) -> tuple[dict[str, Any], bytes]:
         compile_texts = {
             name: data.decode("utf-8", "replace") for name, data in compile_bytes.items()
         }
-        package_name = str(meta_info.get("namespace") or meta_info.get("package") or "").strip()
+        raw_package = str(meta_info.get("package") or "").strip()
+        namespace = str(meta_info.get("namespace") or "").strip()
+        validate_java_package(raw_package, "package")
+        validate_java_package(namespace, "namespace")
+        package_name = namespace or raw_package
         uses_build_config = any(re.search(r"\bBuildConfig\s*\.", text) for text in compile_texts.values())
         defines_build_config = any(re.search(r"\bclass\s+BuildConfig\b", text) for text in compile_texts.values())
         if uses_build_config and not defines_build_config:
-            generated_dir = sources / "generated"
+            generated_dir = source_target(sources, "generated")
             if package_name:
                 generated_dir = generated_dir.joinpath(*package_name.split("."))
+                root_resolved = sources.resolve()
+                resolved_generated = generated_dir.resolve(strict=False)
+                if root_resolved not in resolved_generated.parents:
+                    raise PublishError("源码包路径越出临时目录")
             generated_dir.mkdir(parents=True, exist_ok=True)
             (generated_dir / "BuildConfig.java").write_text(
                 build_config_source(package_name, {**meta_info, "package": package_name}),
@@ -2475,7 +2532,7 @@ def build_source_package(raw_bytes: bytes) -> tuple[dict[str, Any], bytes]:
 
         stub_sources = root / "stub-sources"
         for name, data in compile_only_bytes.items():
-            target = stub_sources.joinpath(*[part for part in Path(name).parts if part not in ("", ".", "..")])
+            target = source_target(stub_sources, name)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
         stub_classes = root / "stub-classes"
@@ -2637,7 +2694,19 @@ def parse_upload(raw_bytes: bytes) -> tuple[dict[str, Any], bytes]:
         raise PublishError("上传的 zip 里没有 APK、module.json + classes.dex，也没有可构建的 Android 源码工程")
 
 
+def strip_unknown_meta_fields(meta: dict[str, Any]) -> None:
+    """只保留公开元数据白名单字段；下划线开头的内部标记留给发布流程使用，不进入索引。"""
+    for key in list(meta.keys()):
+        if isinstance(key, str) and key.startswith("_"):
+            continue
+        if key not in ALLOWED_META_FIELDS:
+            meta.pop(key, None)
+
+
 def validate_meta(meta: dict[str, Any]) -> None:
+    if "systems" not in meta and isinstance(meta.get("system"), str) and meta["system"].strip():
+        meta["systems"] = [meta["system"].strip()]
+    strip_unknown_meta_fields(meta)
     module_id = meta.get("id")
     if not isinstance(module_id, str) or not ID_RE.fullmatch(module_id):
         raise PublishError("module.json 的 id 只能包含字母、数字、下划线和短横线，且长度不超过 48")
@@ -2724,19 +2793,50 @@ def validate_meta(meta: dict[str, Any]) -> None:
         permissions = meta.get("permissions")
         if not isinstance(permissions, list) or any(not isinstance(item, str) or not item.strip() for item in permissions):
             raise PublishError("module.json 的 permissions 必须是字符串数组")
+    if "minHost" in meta:
+        min_host = meta.get("minHost")
+        if isinstance(min_host, bool) or not isinstance(min_host, int) or not (0 <= min_host <= 2_000_000_000):
+            raise PublishError("module.json 的 minHost 必须是非负整数")
+    meta_bytes = (json.dumps(public_meta(meta), ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    if len(meta_bytes) > MAX_META_BYTES:
+        raise PublishError("module.json 信息过大，超过 256KB 上限")
 
 
 def public_meta(meta: dict[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in meta.items() if not str(key).startswith("_")}
+    return {
+        key: value
+        for key, value in meta.items()
+        if key in ALLOWED_META_FIELDS and not str(key).startswith("_")
+    }
+
+
+def ensure_index_entry_size(entry: dict[str, Any]) -> None:
+    raw = (json.dumps(entry, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    if len(raw) > MAX_INDEX_ENTRY_BYTES:
+        raise PublishError("模块信息过大，索引条目超过 256KB 上限")
+
+
+def encode_index(index: dict[str, Any]) -> bytes:
+    raw = (json.dumps(index, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    if len(raw) > MAX_INDEX_BYTES:
+        raise PublishError("模块索引超过 2MB 上限，无法写入")
+    return raw
 
 
 def build_canonical_package(meta: dict[str, Any], dex: bytes) -> bytes:
+    if len(dex) > MAX_DEX_BYTES:
+        raise PublishError("classes.dex 超过 12MB 上限")
     buf = io.BytesIO()
     meta_bytes = (json.dumps(public_meta(meta), ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    if len(meta_bytes) > MAX_MODULE_JSON_BYTES:
+        raise PublishError("module.json 超过 256KB 上限")
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("module.json", meta_bytes)
         archive.writestr("classes.dex", dex)
-    return buf.getvalue()
+    canonical = buf.getvalue()
+    if len(canonical) > MAX_MODULE_BYTES:
+        raise PublishError("生成的模块包超过 16MB 上限")
+    return canonical
 
 
 def fetch_index() -> dict[str, Any]:
@@ -2868,9 +2968,10 @@ def verify_online(module_id: str, version_code: int, zip_bytes: bytes) -> None:
 
 
 def publish(meta: dict[str, Any], dex: bytes, changelog: str) -> dict[str, Any]:
+    validate_meta(meta)
     canonical = build_canonical_package(meta, dex)
     if len(canonical) > MAX_MODULE_BYTES:
-        raise PublishError("生成的模块包超过 20MB 上限")
+        raise PublishError("生成的模块包超过 16MB 上限")
     file_md5 = hashlib.md5(canonical).hexdigest()
     module_id = meta["id"]
     version_code = meta["versionCode"]
@@ -2925,14 +3026,16 @@ def publish(meta: dict[str, Any], dex: bytes, changelog: str) -> dict[str, Any]:
         modules[entry_index] = entry
     else:
         modules.append(entry)
+    ensure_index_entry_size(entry)
     index["updatedAt"] = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
     release_signing.sign_index(index)
+    index_bytes = encode_index(index)
 
     message = f"自动发布扩展模块 {module_id} {version} ({version_code})"
     put_file(f"source/{module_id}/module.json", (json.dumps(clean_meta, ensure_ascii=False, indent=2) + "\n").encode("utf-8"), message)
     put_file(f"source/{module_id}/classes.dex", dex, message)
     put_file(f"modules/{module_id}.zip", canonical, message)
-    put_file("modules.json", (json.dumps(index, ensure_ascii=False, indent=2) + "\n").encode("utf-8"), message)
+    put_file("modules.json", index_bytes, message)
     verify_online(module_id, version_code, canonical)
     return {
         "id": module_id,

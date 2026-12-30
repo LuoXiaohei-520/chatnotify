@@ -159,12 +159,8 @@ def can_publish(beta_entry: dict[str, Any]) -> bool:
 def remove_beta_module(module_id: str) -> None:
     select_repo(BETA_REPO, BETA_BRANCH, BETA_RAW_BASE)
     message = f"模块转正后从测试版移除 {module_id}"
-    target = atomic.remove_module_entry(pub, module_id, message)
+    atomic.remove_module_entry(pub, module_id, message)
     paths = [f"modules/{module_id}.zip", f"source/{module_id}/module.json", f"source/{module_id}/classes.dex"]
-    preview = str(target.get("preview") or "") if isinstance(target, dict) else ""
-    preview_match = re.search(r"/raw/master/(images/[^?\s]+)", preview)
-    if preview_match:
-        paths.append(preview_match.group(1))
     paths.extend(cleanup.module_image_paths(module_id))
     for path in dict.fromkeys(paths):
         cleanup.delete_file(path, message)
@@ -220,7 +216,7 @@ def promote(module_id: str, beta_entry: dict[str, Any] | None = None) -> dict[st
                     for chunk in response.iter_content(65536):
                         total += len(chunk)
                         if total > pub.MAX_MODULE_BYTES:
-                            raise pub.PublishError("正式版模块包超过 20MB 上限")
+                            raise pub.PublishError("正式版模块包超过 16MB 上限")
                         chunks.append(chunk)
                     stable_bytes = b"".join(chunks)
                 stable_meta, stable_dex = pub.load_package(stable_bytes)

@@ -135,10 +135,6 @@ def main() -> int:
         target = atomic.remove_module_entry(base, module_id, message)
         name = str(target.get("name") or module_id) if isinstance(target, dict) else module_id
         paths = [f"modules/{module_id}.zip", f"source/{module_id}/module.json", f"source/{module_id}/classes.dex"]
-        preview = str(target.get("preview") or "") if isinstance(target, dict) else ""
-        preview_match = re.search(r"/raw/master/(images/[^?\s]+)", preview)
-        if preview_match:
-            paths.append(preview_match.group(1))
         paths.extend(module_image_paths(module_id))
         for path in dict.fromkeys(paths):
             delete_file(path, message)

@@ -164,3 +164,15 @@
 - 宿主扩展模块隔离：`PluginApiLoader` 与 `hostClassLoader()` 必须拒绝 `com.liquidglass.chatnotify.*` 内部类，只放行 `com.liquidglass.chatnotify.plugin.*` 公开 API；`SystemServerTargetLoader` 不得回退宿主模块加载器；模块 DEX 扫描与运行时类加载隔离同时生效，不能只靠原始字符串匹配。
 - `SuperXAllUnlock` 的 CLI 载荷 AES key/IV 必须由 APK 签名证书派生，禁止在源码硬编码；临时 DEX 必须写入 `0700` 随机目录、文件 `0600`，退出/异常都必须清理。
 - 回归门禁：`verify_source_builder.py` 的 `check_security_hardening` 必须覆盖上述云端规则；宿主安全改动必须跑 `assembleRelease`，确认旧模块隔离与核心功能不回退。
+
+
+## 24. 云端发布链路安全加固：源码路径、元数据/索引上限、公告图片与清理范围
+
+- 源码构建写入临时目录前必须校验每个源码条目路径：`publish_module.py` 的 `normalize_source_name` / `source_target` 拒绝绝对路径、Windows 盘符、反斜杠伪装、`..` 与空路径，所有 `sources`/`stub-sources` 和生成的 `BuildConfig.java` 都必须落在临时目录内；`package`/`namespace` 必须通过 Java 包名正则校验，禁止用包名拼接 `generated` 目录写出临时目录。含非法路径的源码 zip 直接拒绝，不能静默跳过。
+- 云端模块包大小上限必须与客户端一致：模块包 16MB、`classes.dex` 12MB、`module.json` 256KB；`parse_module_files`、`load_package`、`apk_to_package`、`build_canonical_package`、`duplicate_detector.py`、编辑/转正/降级脚本和提示文案必须同步，禁止云端放行而客户端装不上。`module.json` 元数据只保留白名单字段（`id/name/summary/description/author/authorLinks/version/versionCode/entry/scope/scopeNames/systems/devices/scopeVersions/minHost/settings/pages/preview/openSource/upstreamUrl/applyHint/hotToggle/hotOff/permissions/uploader/uploaderId/maintainers/developers/updateLog`），未知字段一律剔除；`size/md5/sha256/packageSignature/downloadUrl` 等发布输出字段不得信任输入；元数据序列化后不得超过 256KB。
+- 模块索引写入必须有大小门禁：`publish_module.py` 的 `encode_index` 限制整份 `modules.json` 不超过 2MB，`ensure_index_entry_size` 限制单条索引条目不超过 256KB；`atomic_index.py` 的 `mutate_live_index` 在签名和写入前再次检查单条与整份索引大小，覆盖发布、编辑、转正、降级、下架等所有写入路径，超限直接拒绝，避免坏索引导致客户端拉取扩展模块列表失败。
+- `auto_publish_module.py` 必须显式 `import json`（黑名单拒绝分支依赖 `json.dumps`）；`blocklist.py` 必须显式 `import security_utils`（恶意记录异常分支依赖 `safe_exception_text`），禁止依赖隐式导入导致异常路径 `NameError`。
+- 公告图片必须固定到官方仓库 `announcement-images/<sha256前32位>.<ext>` 的不可变提交 URL；`announcement_admin.py` 只把匹配 `/LuoXiaohei520/chatnotify-modules-beta/raw/<40位小写提交号>/announcement-images/<32位小写十六进制>.(jpg|png|gif|webp)` 的链接视为已镜像，其他 Gitee/GitHub 图片一律下载后上传官方仓库再返回固定提交链接；`validate_images` 只接受这类官方固定提交链接，禁止继续信任可被外部仓库修改或删除的图片地址。
+- 下架与转正清理图片只能按 `images/{module_id}-*` / `images/{module_id}.*` 的归属规则删除（`module_image_paths`），禁止根据模块条目里的 `preview` 字段解析任意 `/raw/master/images/...` 路径删除其他模块图片。
+- 宿主 `SafeNet.validateUrl()` 除协议、域名和用户信息外必须拒绝非标准端口：`https` 只允许默认 443，`http` 仅允许默认 80，显式写出的其他端口一律抛出 `IOException`，重定向逐跳复用同一校验。
+- 回归门禁：`verify_source_builder.py` 的 `check_cloud_hardening_round` 必须断言非法源码路径/包名拒绝、`module.json` 未知字段剔除与 256KB 上限、索引单条/整份上限、两个缺失 import、公告图片固定提交白名单与 `validate_images` 拒绝非固定链接、下架/转正不再读取 `preview` 删图；修改上述文件后必须跑完整校验并在发布后回读线上索引/公告数据确认兼容。

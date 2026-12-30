@@ -48,11 +48,19 @@ def mutate_live_index(pub: Any, message: str, mutate: Callable[[dict[str, Any]],
         if mutate(index) is False:
             return
         index["updatedAt"] = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+        entry_limit = getattr(pub, "MAX_INDEX_ENTRY_BYTES", 256 * 1024)
+        for item in index.get("modules", []):
+            if not isinstance(item, dict):
+                continue
+            item_size = len((json.dumps(item, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+            if item_size > entry_limit:
+                raise pub.PublishError("模块信息过大，索引条目超过 256KB 上限")
         release_signing.sign_index(index)
+        index_bytes = (json.dumps(index, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        if len(index_bytes) > getattr(pub, "MAX_INDEX_BYTES", 2 * 1024 * 1024):
+            raise pub.PublishError("模块索引超过 2MB 上限，无法写入")
         payload = {
-            "content": base64.b64encode(
-                (json.dumps(index, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-            ).decode("ascii"),
+            "content": base64.b64encode(index_bytes).decode("ascii"),
             "message": message,
             "branch": pub.GITEE_BRANCH,
             "sha": sha,
@@ -123,9 +131,10 @@ def publish_admin_downgrade(
     changelog: str,
 ) -> dict[str, Any]:
     """管理员把已有模块覆盖为低版本：复用正常发布格式，允许索引写入更低 versionCode。"""
+    pub.validate_meta(meta)
     canonical = pub.build_canonical_package(meta, dex)
     if len(canonical) > pub.MAX_MODULE_BYTES:
-        raise pub.PublishError("生成的模块包超过 20MB 上限")
+        raise pub.PublishError("生成的模块包超过 16MB 上限")
     file_md5 = hashlib.md5(canonical).hexdigest()
     module_id = meta["id"]
     version_code = meta["versionCode"]
@@ -143,6 +152,7 @@ def publish_admin_downgrade(
     entry["md5"] = file_md5
     entry = release_signing.sign_module_entry(entry, canonical)
     entry["downloadUrl"] = f"{pub.DOWNLOAD_BASE}/{module_id}.zip"
+    pub.ensure_index_entry_size(entry)
     message = f"管理员降级扩展模块 {module_id} {version} ({version_code})"
     pub.put_file(
         f"source/{module_id}/module.json",

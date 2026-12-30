@@ -380,7 +380,7 @@ def main() -> int:
         pub.validate_meta(meta)
         canonical = pub.build_canonical_package(meta, dex)
         if len(canonical) > pub.MAX_MODULE_BYTES:
-            raise pub.PublishError("生成的模块包超过 20MB 上限")
+            raise pub.PublishError("生成的模块包超过 16MB 上限")
         security_summary = ""
         if replaced:
             scan_parts = [scan.collect_scan_text(canonical)]
@@ -419,6 +419,7 @@ def main() -> int:
         entry["md5"] = hashlib.md5(canonical).hexdigest()
         entry = release_signing.sign_module_entry(entry, canonical)
         entry["downloadUrl"] = f"{pub.DOWNLOAD_BASE}/{module_id}.zip"
+        pub.ensure_index_entry_size(entry)
         atomic.replace_module_entry(pub, module_id, entry, message)
         pub.verify_online(module_id, int(meta["versionCode"]), canonical)
 

@@ -43,7 +43,7 @@ GENERATED_PREFIXES = (
     "Lcom/squareup/",
     "Lorg/apache/",
 )
-MAX_MODULE_BYTES = 20 * 1024 * 1024
+MAX_MODULE_BYTES = base.MAX_MODULE_BYTES
 ADMIN_LOGIN = base.OWNER_LOGIN
 
 

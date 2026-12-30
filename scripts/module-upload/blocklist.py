@@ -12,6 +12,8 @@ from typing import Any, Callable
 
 import requests
 
+import security_utils
+
 BLOCKLIST_PATH = ".github/upload-blocklist.json"
 BLOCK_LABEL = "永久拉黑"
 MAX_MALICIOUS_UPLOADS = 2

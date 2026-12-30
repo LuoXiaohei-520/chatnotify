@@ -635,6 +635,148 @@ def check_release_signing_rules() -> None:
     assert "索引签名校验" in readme
 
 
+def check_cloud_hardening_round() -> None:
+    import ast
+    import atomic_index as atomic
+    import announcement_admin as ann
+
+    root = Path(__file__).resolve().parents[2]
+    upload = root / "scripts" / "module-upload"
+    for filename, module_name in (
+        ("auto_publish_module.py", "json"),
+        ("blocklist.py", "security_utils"),
+    ):
+        tree = ast.parse((upload / filename).read_text(encoding="utf-8"))
+        imported: set[str] = set()
+        for node in tree.body:
+            if isinstance(node, ast.Import):
+                imported.update(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imported.add(node.module.split(".")[0])
+        assert module_name in imported, f"{filename} 缺少 import {module_name}"
+
+    for bad_name in ("/tmp/evil.java", "..\\evil.java", "../evil.java", "a/../../evil.java", "C:/evil.java"):
+        try:
+            pm.normalize_source_name(bad_name)
+        except pm.PublishError:
+            pass
+        else:
+            raise AssertionError(f"非法源码路径未被拒绝：{bad_name}")
+    assert pm.normalize_source_name("app/src/main/java/A.java") == "app/src/main/java/A.java"
+    with tempfile.TemporaryDirectory() as temp:
+        target = pm.source_target(Path(temp), "app/src/main/java/A.java")
+        assert target == Path(temp) / "app/src/main/java/A.java"
+    for bad_package in ("com/example", "../evil", "com..evil", "com.example-x", "1bad.pkg"):
+        try:
+            pm.validate_java_package(bad_package, "namespace")
+        except pm.PublishError:
+            pass
+        else:
+            raise AssertionError(f"非法 Java 包名未被拒绝：{bad_package}")
+    assert pm.validate_java_package("com.example.module") == "com.example.module"
+    try:
+        pm.build_source_package(make_zip({
+            "app/src/main/java/A.java": "class A {}",
+            "/tmp/evil.java": "class Evil {}",
+        }))
+    except pm.PublishError as exc:
+        assert "路径" in str(exc)
+    else:
+        raise AssertionError("含绝对路径的源码 zip 未被拒绝")
+
+    base_meta = {
+        "id": "com-test-hardening",
+        "name": "测试模块",
+        "version": "1.0.0",
+        "versionCode": 1,
+        "entry": "com.example.Hook",
+        "scope": ["android"],
+    }
+    meta = dict(base_meta, padding="x" * 300000)
+    pm.validate_meta(meta)
+    assert "padding" not in meta and "padding" not in pm.public_meta(meta)
+    legacy_meta = dict(base_meta, system="OriginOS 7")
+    pm.validate_meta(legacy_meta)
+    assert legacy_meta.get("systems") == ["OriginOS 7"] and "system" not in legacy_meta
+    parsed_meta, _ = pm.parse_module_files(
+        json.dumps(dict(base_meta, padding="y" * 4096), ensure_ascii=False).encode("utf-8"),
+        b"dex\n035\x00",
+    )
+    assert "padding" not in parsed_meta
+    huge_meta = dict(base_meta, settings=[{"value": "x" * (300 * 1024)}])
+    try:
+        pm.validate_meta(huge_meta)
+    except pm.PublishError as exc:
+        assert "256KB" in str(exc) or "过大" in str(exc)
+    else:
+        raise AssertionError("超大 module.json 元数据未被拒绝")
+    try:
+        pm.ensure_index_entry_size({"id": "x", "blob": "x" * (300 * 1024)})
+    except pm.PublishError:
+        pass
+    else:
+        raise AssertionError("超大索引条目未被拒绝")
+    try:
+        pm.encode_index({"modules": [{"id": f"m{i}", "blob": "x" * (200 * 1024)} for i in range(12)]})
+    except pm.PublishError:
+        pass
+    else:
+        raise AssertionError("超大模块索引未被拒绝")
+    assert pm.MAX_MODULE_BYTES == 16 * 1024 * 1024
+    assert pm.MAX_DEX_BYTES == 12 * 1024 * 1024
+    assert pm.MAX_MODULE_JSON_BYTES == 256 * 1024
+    assert pm.MAX_INDEX_BYTES == 2 * 1024 * 1024
+    assert pm.MAX_INDEX_ENTRY_BYTES == 256 * 1024
+    assert "MAX_INDEX_ENTRY_BYTES" in (upload / "atomic_index.py").read_text(encoding="utf-8")
+    assert "MAX_INDEX_BYTES" in (upload / "atomic_index.py").read_text(encoding="utf-8")
+    assert "validate_meta(meta)" in (upload / "publish_module.py").read_text(encoding="utf-8")
+
+    official = (
+        "https://gitee.com/LuoXiaohei520/chatnotify-modules-beta/raw/"
+        + "a" * 40 + "/announcement-images/" + "b" * 32 + ".jpg"
+    )
+    assert ann.is_official_announcement_image(official)
+    for bad in (
+        official.replace("https://", "http://"),
+        official.replace("gitee.com", "evil.example"),
+        official.replace("chatnotify-modules-beta", "other-repo"),
+        official.replace("a" * 40, "master"),
+        official + "?x=1",
+        "https://gitee.com/LuoXiaohei520/chatnotify-modules-beta/raw/master/announcement-images/" + "b" * 32 + ".jpg",
+    ):
+        assert not ann.is_official_announcement_image(bad), bad
+    assert ann.validate_images([{"url": official, "afterLine": 1}]) == [{"url": official, "afterLine": 1}]
+    try:
+        ann.validate_images([{
+            "url": "https://gitee.com/LuoXiaohei520/chatnotify-modules-beta/raw/master/announcement-images/" + "b" * 32 + ".jpg",
+            "afterLine": 1,
+        }])
+    except ann.AdminError:
+        pass
+    else:
+        raise AssertionError("未固定提交的公告图片未被拒绝")
+    announcement_src = (upload / "announcement_admin.py").read_text(encoding="utf-8")
+    assert "is_official_announcement_image" in announcement_src
+    assert 'host == "gitee.com" or' not in announcement_src
+
+    for name in ("unlist_module.py", "promote_module.py"):
+        source = (upload / name).read_text(encoding="utf-8")
+        assert "preview_match" not in source and "raw/master/(images/" not in source, f"{name} 仍按 preview 任意删图"
+    assert "module_image_paths(module_id)" in (upload / "unlist_module.py").read_text(encoding="utf-8")
+    assert "cleanup.module_image_paths(module_id)" in (upload / "promote_module.py").read_text(encoding="utf-8")
+    assert hasattr(atomic, "mutate_live_index")
+
+    agents = (root / "AGENTS.md").read_text(encoding="utf-8")
+    copilot = (root / ".github/copilot-instructions.md").read_text(encoding="utf-8")
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    lessons = (root / "scripts/module-upstream/FIX_LESSONS.md").read_text(encoding="utf-8")
+    for text, label in ((agents, "AGENTS.md"), (copilot, ".github/copilot-instructions.md")):
+        for needle in ("normalize_source_name", "256KB", "2MB", "check_cloud_hardening_round", "SafeNet.validateUrl()"):
+            assert needle in text, f"{label} 缺少安全加固规则：{needle}"
+    assert "云端发布链路安全加固" in readme and "check_cloud_hardening_round" in readme
+    assert "云端发布链路二次审计" in lessons and "preview" in lessons
+
+
 if __name__ == "__main__":
     check_xposed_kotlin()
     check_native_kotlin()
@@ -648,4 +790,5 @@ if __name__ == "__main__":
     check_hot_toggle_rules()
     check_release_signing_rules()
     check_security_hardening()
-    print("源码构建器校验通过：Kotlin Xposed、Kotlin 原生插件、Java Xposed、编译期桩类排除、作用域与日志规范化、框架包名适配、上传 Root 安全检测、上传身份与附件下载安全、原始开源开发者更新授权、更新校验与已有模块保护、热切换规则回写、索引签名与密钥传递")
+    check_cloud_hardening_round()
+    print("源码构建器校验通过：Kotlin Xposed、Kotlin 原生插件、Java Xposed、编译期桩类排除、作用域与日志规范化、框架包名适配、上传 Root 安全检测、上传身份与附件下载安全、原始开源开发者更新授权、更新校验与已有模块保护、热切换规则回写、索引签名与密钥传递、云端路径/元数据/索引/公告图片/清理安全加固")

@@ -167,6 +167,25 @@ def valid_image_url(raw: Any, *, redirect: bool = False) -> bool:
     return allowed and parsed.path not in ("", "/") and parsed.fragment == ""
 
 
+def is_official_announcement_image(url: Any) -> bool:
+    """只接受官方仓库 announcement-images 下固定提交的图片，防止外部图片被替换或删除。"""
+    if not isinstance(url, str):
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(url.strip())
+    except ValueError:
+        return False
+    if parsed.scheme != "https" or parsed.hostname != "gitee.com" or parsed.port not in (None, 443):
+        return False
+    if parsed.query or parsed.fragment or parsed.username or parsed.password:
+        return False
+    pattern = (
+        rf"/{re.escape(GITEE_OWNER)}/{re.escape(GITEE_REPO)}/raw/[0-9a-f]{{40}}/"
+        rf"{re.escape(ANNOUNCEMENT_IMAGE_DIR)}/[0-9a-f]{{32}}\.(?:jpg|png|gif|webp)"
+    )
+    return bool(re.fullmatch(pattern, parsed.path))
+
+
 def _resolve_public_image_ip(host: str) -> str:
     """解析并校验全部 DNS 地址，禁止内网/回环/链路本地/保留地址。"""
     try:
@@ -457,7 +476,7 @@ def validate_images(raw_images: Any) -> list[dict[str, Any]]:
             raise AdminError("线上公告索引存在无效图片")
         url = item.get("url")
         after_line = item.get("afterLine")
-        if not valid_image_url(url):
+        if not valid_image_url(url) or not is_official_announcement_image(url):
             raise AdminError("线上公告索引存在无效图片链接")
         if isinstance(after_line, bool) or not isinstance(after_line, int) or not (0 <= after_line <= MAX_LINE_NUMBER):
             raise AdminError("线上公告索引存在无效图片行号")
@@ -713,8 +732,7 @@ def gitee_request(method: str, *, params: dict[str, Any] | None = None, payload:
 
 def mirror_announcement_image(url: str) -> str:
     value = url.strip()
-    host = (urllib.parse.urlsplit(value).hostname or "").lower().rstrip(".")
-    if host == "gitee.com" or (host.endswith(".giteeusercontent.com") and len(host) > len(".giteeusercontent.com")):
+    if is_official_announcement_image(value):
         return value
     data, ext = fetch_announcement_image(value)
     digest = hashlib.sha256(data).hexdigest()[:32]
