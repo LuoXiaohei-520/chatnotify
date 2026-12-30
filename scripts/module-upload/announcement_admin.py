@@ -44,9 +44,10 @@ MAX_LINE_NUMBER = 2000
 MIN_TIME = 1_700_000_000_000
 MAX_TIME = 4_102_444_800_000
 TZ = timezone(timedelta(hours=8))
-FESTIVAL_HOUR = 8
+FESTIVAL_HOUR = 0
 FESTIVAL_LOOKAHEAD_DAYS = 30
 CALENDAR_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "announcement_festivals.json")
+MEMORIAL_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "announcement_memorials.json")
 MAX_CALENDAR_BYTES = 256 * 1024
 MAX_CALENDAR_EVENTS = 2000
 KNOWN_SECTIONS = ("公告类型", "公告内容", "定时日期", "定时时间", "图片插入")
@@ -56,6 +57,12 @@ DELETE_TITLE_RE = re.compile(r"^\[删除公告\]\s+([a-z0-9][a-z0-9_-]{7,47})\s*
 UNPIN_TITLE_RE = re.compile(r"^\[取消置顶\]\s+([a-z0-9][a-z0-9_-]{7,47})\s*$")
 PIN_TITLE_RE = re.compile(r"^\[置顶公告\]\s+([a-z0-9][a-z0-9_-]{7,47})\s*$")
 PUBLISH_TITLE_RE = re.compile(r"^\[发布公告\]")
+PLAIN_SCHEDULE_RE = re.compile(
+    r"定时公告[ \t]*[:：]?[ \t]*"
+    r"(\d{4})[ \t]*[-/.年][ \t]*(\d{1,2})[ \t]*[-/.月][ \t]*(\d{1,2})[ \t]*日?[ \t]*"
+    r"(?:[,，、][ \t]*|[ \t]+)?"
+    r"(\d{1,2})[ \t]*[:：时点][ \t]*(\d{1,2})[ \t]*分?"
+)
 PIN_COMMAND = "-请置顶"
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -66,7 +73,7 @@ IMAGE_TOKEN_RE = re.compile(
     re.IGNORECASE,
 )
 CONFLICT_STATUS = (400, 404, 409, 412, 422)
-CATEGORIES = ("public", "scheduled", "festival")
+CATEGORIES = ("public", "scheduled", "festival", "memorial")
 IMAGE_HOSTS = ("github.com", "gitee.com")
 IMAGE_SUFFIXES = (".githubusercontent.com", ".giteeusercontent.com")
 GITHUB_IMAGE_REDIRECT_HOSTS = {"github-production-user-asset-6210df.s3.amazonaws.com"}
@@ -347,11 +354,47 @@ def extract_pin_command(raw_content: str) -> tuple[str, bool]:
     return "\n".join(kept), True
 
 
+def extract_plain_schedule(raw_content: str) -> tuple[str, tuple[str, str] | None]:
+    """识别正文里手写的「定时公告：2027-01-01，00:00」，避免没有填表单时被当成公开公告立即发布。"""
+    text = raw_content.replace("\r\n", "\n").replace("\r", "\n")
+    matches = list(PLAIN_SCHEDULE_RE.finditer(text))
+    if len(matches) > 1:
+        raise AdminError("只能填写一个定时公告时间")
+    if not matches:
+        if re.search(r"定时公告[ \t]*(?:[:：]|\d{4})", text):
+            raise AdminError("定时公告时间格式无效，请写成「定时公告：2027-01-01 00:00」")
+        return text, None
+    match = matches[0]
+    year, month, day, hour, minute = (int(match.group(i)) for i in range(1, 6))
+    if not (1 <= month <= 12 and 1 <= day <= 31 and 0 <= hour <= 23 and 0 <= minute <= 59):
+        raise AdminError("定时日期或时间无效")
+    try:
+        target = datetime(year, month, day, hour, minute)
+    except ValueError as exc:
+        raise AdminError("定时日期或时间无效") from exc
+    date_text = target.strftime("%Y-%m-%d")
+    time_text = target.strftime("%H:%M")
+    cleaned = text[:match.start()] + text[match.end():]
+    lines = []
+    for raw_line in cleaned.split("\n"):
+        line = raw_line.strip()
+        if line:
+            lines.append(line)
+    remainder = "\n".join(lines)
+    if not remainder:
+        raise AdminError("公告内容不能为空")
+    return remainder, (date_text, time_text)
+
+
 def parse_publish_body(body: str, now_ms: int) -> dict[str, Any]:
     sections = parse_body_sections(body)
+    date_text = ""
+    time_text = ""
     if sections:
         category_text = sections.get("公告类型", "").strip()
         raw_content = sections.get("公告内容", "")
+        date_text = sections.get("定时日期", "").strip()
+        time_text = sections.get("定时时间", "").strip()
     else:
         category_text = ""
         raw_content = body.strip()
@@ -364,6 +407,13 @@ def parse_publish_body(body: str, now_ms: int) -> dict[str, Any]:
     if raw_content.strip() == "_No response_":
         raw_content = ""
     raw_content, pinned = extract_pin_command(raw_content)
+    raw_content, plain_schedule = extract_plain_schedule(raw_content)
+    if plain_schedule is not None:
+        category = "scheduled"
+        if not date_text:
+            date_text = plain_schedule[0]
+        if not time_text:
+            time_text = plain_schedule[1]
     content, images = parse_inline_images(raw_content)
     line_count = content.count("\n") + 1
     images.extend(parse_explicit_images(sections.get("图片插入", ""), line_count))
@@ -373,8 +423,6 @@ def parse_publish_body(body: str, now_ms: int) -> dict[str, Any]:
 
     publish_at = now_ms
     if category == "scheduled":
-        date_text = sections.get("定时日期", "").strip()
-        time_text = sections.get("定时时间", "").strip()
         if not DATE_RE.fullmatch(date_text):
             raise AdminError("定时日期格式应为 年-月-日，例如 2026-12-31")
         if not TIME_RE.fullmatch(time_text):
@@ -804,42 +852,50 @@ def format_cst(timestamp_ms: int) -> str:
     return datetime.fromtimestamp(timestamp_ms / 1000, TZ).strftime("%Y-%m-%d %H:%M")
 
 
-def load_festival_calendar() -> list[dict[str, str]]:
+def _load_calendar(path: str, prefix: str, label: str) -> list[dict[str, str]]:
     try:
-        if os.path.getsize(CALENDAR_PATH) > MAX_CALENDAR_BYTES:
-            raise AdminError("节日节气日历文件过大")
-        with open(CALENDAR_PATH, "r", encoding="utf-8") as handle:
+        if os.path.getsize(path) > MAX_CALENDAR_BYTES:
+            raise AdminError(f"{label}日历文件过大")
+        with open(path, "r", encoding="utf-8") as handle:
             data = json.load(handle)
     except AdminError:
         raise
     except Exception as exc:
-        raise AdminError("读取节日节气日历失败") from exc
+        raise AdminError(f"读取{label}日历失败") from exc
     if not isinstance(data, list) or len(data) > MAX_CALENDAR_EVENTS:
-        raise AdminError("节日节气日历结构无效")
+        raise AdminError(f"{label}日历结构无效")
     events: list[dict[str, str]] = []
     seen: set[str] = set()
     for item in data:
         if not isinstance(item, dict):
-            raise AdminError("节日节气日历条目无效")
+            raise AdminError(f"{label}日历条目无效")
         date_text = item.get("date")
         name = item.get("name")
         ident = item.get("id")
         if not isinstance(date_text, str) or not DATE_RE.fullmatch(date_text):
-            raise AdminError("节日节气日历日期无效")
+            raise AdminError(f"{label}日历日期无效")
         try:
             parsed_date = datetime.strptime(date_text, "%Y-%m-%d").date()
         except ValueError as exc:
-            raise AdminError("节日节气日历日期无效") from exc
+            raise AdminError(f"{label}日历日期无效") from exc
         if parsed_date.isoformat() != date_text:
-            raise AdminError("节日节气日历日期无效")
-        if not isinstance(name, str) or not name.strip() or len(name) > 12 or any(ord(ch) < 32 for ch in name):
-            raise AdminError("节日节气名称无效")
-        if not isinstance(ident, str) or not ID_RE.fullmatch(ident) or not ident.startswith("festival_") or ident in seen:
-            raise AdminError("节日节气编号无效")
+            raise AdminError(f"{label}日历日期无效")
+        if not isinstance(name, str) or not name.strip() or len(name) > 24 or any(ord(ch) < 32 for ch in name):
+            raise AdminError(f"{label}名称无效")
+        if not isinstance(ident, str) or not ID_RE.fullmatch(ident) or not ident.startswith(prefix) or ident in seen:
+            raise AdminError(f"{label}编号无效")
         seen.add(ident)
         events.append({"date": date_text, "name": name.strip(), "id": ident})
     events.sort(key=lambda item: (item["date"], item["id"]))
     return events
+
+
+def load_festival_calendar() -> list[dict[str, str]]:
+    return _load_calendar(CALENDAR_PATH, "festival_", "节日节气")
+
+
+def load_memorial_calendar() -> list[dict[str, str]]:
+    return _load_calendar(MEMORIAL_PATH, "memorial_", "纪念日")
 
 
 WISHES = {
@@ -900,6 +956,84 @@ def festival_content(name: str) -> str:
     return text
 
 
+MEMORIAL_TEXTS = {
+    "中国人民警察节": "中国人民警察节到了，向守护平安的人民警察致敬。\n愿每一次出警都平安归来，万家灯火常安宁。",
+    "全国防灾减灾日": "全国防灾减灾日到了，铭记伤痛，敬畏生命。\n愿山河无恙，人间皆安。",
+    "全民族抗战爆发纪念日": "全民族抗战爆发纪念日到了，铭记历史，缅怀先烈。\n愿山河永固，和平长存。",
+    "中国人民抗日战争胜利纪念日": "中国人民抗日战争胜利纪念日到了，铭记历史，珍爱和平。\n愿吾辈自强，山河长安。",
+    "九一八事变纪念日": "九一八事变纪念日到了，警钟长鸣，勿忘国耻。\n愿铭记历史，吾辈自强。",
+    "烈士纪念日": "烈士纪念日到了，向人民英雄致敬，缅怀先烈。\n愿英魂长存，山河无恙。",
+    "抗美援朝纪念日": "抗美援朝纪念日到了，致敬最可爱的人。\n愿铭记历史，珍爱和平。",
+    "南京大屠杀死难者国家公祭日": "南京大屠杀死难者国家公祭日到了，铭记历史，缅怀同胞。\n愿珍爱和平，吾辈自强。",
+}
+
+
+def memorial_content(name: str) -> str:
+    text = MEMORIAL_TEXTS.get(name, f"{name}到了，铭记历史，缅怀先烈。\n愿山河无恙，人间皆安。")
+    if len(text) <= 20:
+        text += "愿铭记历史，珍爱和平。"
+    if len(text) > MAX_CONTENT:
+        raise AdminError("纪念日公告内容过长")
+    return text
+
+
+def _merge_calendar_events(
+    store: dict[str, Any],
+    events: list[dict[str, str]],
+    category: str,
+    now_ms: int,
+) -> tuple[list[str], list[str]]:
+    existing = {item["id"]: item for item in store["announcements"] + store["pending"]}
+    added: list[str] = []
+    updated: list[str] = []
+    for event in events:
+        ident = event["id"]
+        target = datetime.strptime(event["date"], "%Y-%m-%d").replace(
+            hour=FESTIVAL_HOUR,
+            minute=0,
+            second=0,
+            microsecond=0,
+            tzinfo=TZ,
+        )
+        timestamp = int(target.timestamp() * 1000)
+        current = existing.get(ident)
+        if current is not None:
+            if current.get("category") == category and current.get("publishedAt") != timestamp:
+                if current in store["announcements"]:
+                    store["announcements"].remove(current)
+                else:
+                    store["pending"].remove(current)
+                current["publishedAt"] = timestamp
+                current["publishedDate"] = event["date"]
+                (store["announcements"] if timestamp <= now_ms else store["pending"]).append(current)
+                updated.append(ident)
+            continue
+        if any(
+            item.get("category") == "scheduled"
+            and item.get("publishedDate") == event["date"]
+            and str(item.get("content", "")).startswith(event["name"] + "到了")
+            for item in store["announcements"] + store["pending"]
+        ):
+            continue
+        content = festival_content(event["name"]) if category == "festival" else memorial_content(event["name"])
+        entry = validate_entry(
+            {
+                "id": ident,
+                "content": content,
+                "publishedAt": timestamp,
+                "publishedDate": event["date"],
+                "category": category,
+            }
+        )
+        if timestamp <= now_ms:
+            store["announcements"].append(entry)
+        else:
+            store["pending"].append(entry)
+        existing[ident] = entry
+        added.append(ident)
+    return added, updated
+
+
 def run_festival_sync() -> int:
     today = datetime.now(TZ).date()
     now_ms = int(time.time() * 1000)
@@ -909,48 +1043,28 @@ def run_festival_sync() -> int:
         for event in load_festival_calendar()
         if today <= datetime.strptime(event["date"], "%Y-%m-%d").date() <= horizon
     ]
-    if not events:
-        print("没有需要添加的节日节气公告")
+    memorials = [
+        event
+        for event in load_memorial_calendar()
+        if today <= datetime.strptime(event["date"], "%Y-%m-%d").date() <= horizon
+    ]
+    if not events and not memorials:
+        print("没有需要添加的节日节气或纪念日公告")
         return 0
     last_error: AdminError | None = None
     for attempt in range(5):
         store, sha = read_store()
-        existing = {item["id"] for item in store["announcements"] + store["pending"]}
-        added: list[str] = []
-        for event in events:
-            ident = event["id"]
-            if ident in existing:
-                continue
-            target = datetime.strptime(event["date"], "%Y-%m-%d").replace(
-                hour=FESTIVAL_HOUR,
-                minute=0,
-                second=0,
-                microsecond=0,
-                tzinfo=TZ,
-            )
-            timestamp = int(target.timestamp() * 1000)
-            entry = validate_entry(
-                {
-                    "id": ident,
-                    "content": festival_content(event["name"]),
-                    "publishedAt": timestamp,
-                    "publishedDate": event["date"],
-                    "category": "festival",
-                }
-            )
-            if timestamp <= now_ms:
-                store["announcements"].append(entry)
-            else:
-                store["pending"].append(entry)
-            existing.add(ident)
-            added.append(ident)
-        if not added:
-            print("节日节气公告已是最新")
+        added, updated = _merge_calendar_events(store, events, "festival", now_ms)
+        added_m, updated_m = _merge_calendar_events(store, memorials, "memorial", now_ms)
+        added += added_m
+        updated += updated_m
+        if not added and not updated:
+            print("节日节气与纪念日公告已是最新")
             return 0
         normalize_store(store)
-        response = write_store(store, sha, "chore: 添加节日节气祝福")
+        response = write_store(store, sha, "chore: 同步节日节气与纪念日公告")
         if response.status_code in (200, 201):
-            print(f"已添加 {len(added)} 条节日节气公告")
+            print(f"已添加 {len(added)} 条，修正 {len(updated)} 条节日节气或纪念日公告")
             return 0
         if response.status_code in CONFLICT_STATUS:
             last_error = AdminError(f"写入公告索引冲突（HTTP {response.status_code}），请稍后重试")
