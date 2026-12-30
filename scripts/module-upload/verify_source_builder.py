@@ -623,8 +623,8 @@ def check_release_signing_rules() -> None:
         text = (root / ".github/workflows" / name).read_text(encoding="utf-8")
         assert "MODULE_SIGNING_KEY: ${{ secrets.MODULE_SIGNING_KEY }}" in text, f"{name} 缺少 MODULE_SIGNING_KEY"
     temproot_upload = (root / ".github/workflows" / "temproot-upload.yml").read_text(encoding="utf-8")
-    assert "73e1724e783685555a70f1c4dcab66e743eb15d6" in temproot_upload
-    assert "bbc1f53e804953b88928d2eabccfb08aa395b684e5ea84889c35fa47e7a6527a" in temproot_upload
+    assert "503c35274af032374d2f8cf372314de36376c499" in temproot_upload
+    assert "408ddea29ccff97615f56d0ea4207e9c20a84ca46dbef1e8a470e788cc636ec0" in temproot_upload
     for template in ("temproot-upload.yml", "temproot-update.yml"):
         assert "cleanup.sh" in (root / ".github" / "ISSUE_TEMPLATE" / template).read_text(encoding="utf-8")
     security_utils = (upload / "security_utils.py").read_text(encoding="utf-8")
