@@ -19,11 +19,6 @@ import security_utils
 import unlist_module as cleanup
 
 OWNER_LOGIN = pub.OWNER_LOGIN
-ISSUE_TITLE = os.environ.get("ISSUE_TITLE", "")
-ISSUE_AUTHOR = os.environ.get("ISSUE_AUTHOR", "")
-ISSUE_AUTHOR_ID = os.environ.get("ISSUE_AUTHOR_ID", "")
-ACTOR = os.environ.get("ACTOR", "")
-ACTOR_ID = os.environ.get("ACTOR_ID", "")
 BETA_REPO = os.environ.get("BETA_REPO", "LuoXiaohei520/chatnotify-modules-beta")
 BETA_BRANCH = os.environ.get("BETA_BRANCH", "master")
 BETA_RAW_BASE = os.environ.get(
@@ -169,25 +164,47 @@ def select_repo(repo: str, branch: str, raw_base: str) -> None:
     pub.DOWNLOAD_BASE = f"{raw_base}/modules"
 
 
-def require_admin_promote(issue: dict[str, Any] | None = None) -> str:
-    """正式版转正只允许站点管理员本人发起，模块上传者/开发者不能绕过审核。"""
-    actor_id = pub.norm_user_id(ACTOR_ID)
-    author_id = pub.norm_user_id(ISSUE_AUTHOR_ID)
-    if not actor_id or not author_id or not pub.is_admin_user_id(actor_id) or not pub.is_admin_user_id(author_id):
+def trusted_promote_identity(beta_entry: dict[str, Any], existing: dict[str, Any] | None = None) -> dict[str, Any]:
+    """只从已验签的正式版/测试版索引合并身份，不读取模块包里的自称身份。"""
+    if existing is None:
+        return pub.merge_identity_entries([beta_entry], resolve_developers=True)
+    if pub.norm_user_id(existing.get("uploaderId")):
+        return pub.merge_identity_entries([existing, beta_entry], resolve_developers=True)
+    # 旧正式版条目没有 uploaderId 时，publish() 不会采信 meta 的额外身份；这里只认正式版已存身份，避免先放行后拒绝。
+    return pub.merge_identity_entries([existing], resolve_developers=False)
+
+
+def promote_authorized_ids(identity: dict[str, Any]) -> set[str]:
+    ids = pub.developer_ids(identity)
+    uploader_id = pub.norm_user_id(identity.get("uploaderId"))
+    if uploader_id:
+        ids.add(uploader_id)
+    return ids
+
+
+def require_promote_identity(
+    issue: dict[str, Any],
+    beta_entry: dict[str, Any],
+    existing: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """转正仅允许原上传者、原始开源开发者或站点管理员；Issue 作者与操作者都必须在允许集合内。"""
+    login, author_id = pub.issue_author_identity(issue)
+    actor_id = pub.current_actor_id()
+    if not author_id or not actor_id:
+        raise pub.PublishError("缺少 GitHub 身份编号，无法确认上传者或开发者身份，已拒绝转正")
+    identity = trusted_promote_identity(beta_entry, existing)
+    actor_login = str(os.environ.get("ACTOR") or "").strip().lstrip("@")
+    allowed_ids = promote_authorized_ids(identity)
+
+    def allowed(user_id: str) -> bool:
+        return pub.is_admin_user_id(user_id) or user_id in allowed_ids
+
+    if not allowed(author_id) or not allowed(actor_id):
         raise pub.PublishError(
-            "仅限站点管理员 @" + OWNER_LOGIN + " 发起正式版转正"
-            f"（当前账号：@{ACTOR or '未知'}）"
+            f"仅原上传者、原始开源模块开发者或站点管理员 @{OWNER_LOGIN} 可以发起正式版转正"
+            f"（当前账号：@{actor_login or login or '未知'}）"
         )
-    if issue is not None:
-        return pub.require_owner_identity(issue, "转正模块")
-    return ACTOR or OWNER_LOGIN
-
-
-def can_publish(beta_entry: dict[str, Any]) -> bool:
-    del beta_entry
-    actor_id = pub.norm_user_id(ACTOR_ID)
-    author_id = pub.norm_user_id(ISSUE_AUTHOR_ID)
-    return bool(actor_id and author_id and pub.is_admin_user_id(actor_id) and pub.is_admin_user_id(author_id))
+    return identity
 
 
 def remove_beta_module(module_id: str) -> None:
@@ -201,10 +218,22 @@ def remove_beta_module(module_id: str) -> None:
     cleanup.verify_removed(module_id)
 
 
-def promote(module_id: str, beta_entry: dict[str, Any] | None = None) -> dict[str, Any]:
-    require_admin_promote()
+def promote(
+    module_id: str,
+    beta_entry: dict[str, Any] | None = None,
+    issue: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     if beta_entry is None:
         beta_entry = fetch_beta_entry(module_id)
+    select_repo(STABLE_REPO, STABLE_BRANCH, STABLE_RAW_BASE)
+    stable_index, _ = atomic.read_live_index(pub)
+    existing = next(
+        (item for item in stable_index["modules"] if isinstance(item, dict) and item.get("id") == module_id),
+        None,
+    )
+    if issue is None:
+        issue = pub.load_issue_context()
+    identity = require_promote_identity(issue, beta_entry, existing)
     raw_zip = download_beta_package(module_id, beta_entry)
     allow_non_dex = pub.is_utility_tool_module(module_id)
     meta, dex = pub.load_package(raw_zip, allow_non_dex=allow_non_dex)
@@ -212,25 +241,13 @@ def promote(module_id: str, beta_entry: dict[str, Any] | None = None) -> dict[st
         raise pub.PublishError("测试版模块包内的 id 与请求发布的模块不一致")
     if meta.get("versionCode") != beta_entry.get("versionCode"):
         raise pub.PublishError("测试版模块包版本与索引不一致，请稍后重试")
-    if any(key in beta_entry for key in pub.IDENTITY_KEYS):
-        pub.apply_identity_to_meta(meta, beta_entry)
-
-    select_repo(STABLE_REPO, STABLE_BRANCH, STABLE_RAW_BASE)
-
-    stable_index, _ = atomic.read_live_index(pub)
-    existing = next(
-        (item for item in stable_index["modules"] if isinstance(item, dict) and item.get("id") == module_id),
-        None,
-    )
-    if existing:
-        require_admin_promote()
-        pub.apply_identity_to_meta(meta, existing)
+    pub.apply_identity_to_meta(meta, identity)
     result: dict[str, Any] | None = None
     if existing:
         old_code = existing.get("versionCode")
         if isinstance(old_code, int):
             if meta["versionCode"] < old_code:
-                if not pub.is_admin_user_id(ACTOR_ID):
+                if not pub.is_admin_user_id(pub.current_actor_id()):
                     raise pub.PublishError(
                         f"不允许降级：正式版当前 versionCode={old_code}，测试版 versionCode={meta['versionCode']} 更低，请联系管理员 @{OWNER_LOGIN} 处理"
                     )
@@ -293,11 +310,8 @@ def main() -> int:
         if not match:
             raise pub.PublishError("Issue 标题格式应为「[模块转正] 模块ID」")
         module_id = match.group(1)
-        require_admin_promote(issue)
         beta_entry = fetch_beta_entry(module_id)
-        if not can_publish(beta_entry):
-            raise pub.PublishError("仅限站点管理员 @" + OWNER_LOGIN + " 发起正式版转正")
-        result = promote(module_id, beta_entry)
+        result = promote(module_id, beta_entry, issue)
         github_comment_and_close(True, result, None)
         print(result)
         return 0

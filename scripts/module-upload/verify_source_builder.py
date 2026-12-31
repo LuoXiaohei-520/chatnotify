@@ -434,6 +434,78 @@ def check_upload_identity_security() -> None:
     forged = {"developers": [{"id": "999", "login": "attacker"}]}
     pm.apply_identity_to_meta(forged, {"uploaderId": "111"})
     assert "developers" not in forged, "无线上身份的伪造 developers 必须清除"
+    forged_empty = {"uploader": "attacker", "uploaderId": "999", "maintainers": [{"id": "999"}], "developers": [{"id": "999"}]}
+    pm.apply_identity_to_meta(forged_empty, {})
+    assert not any(key in forged_empty for key in pm.IDENTITY_KEYS), "空索引身份也必须清除模块包伪造身份"
+    merged = pm.merge_identity_entries([
+        {"uploader": "old", "uploaderId": "111", "maintainers": [{"id": "333"}], "developers": [{"id": "444", "login": "dev"}]},
+        {"uploader": "new", "uploaderId": "222", "developers": [{"id": "555", "login": "dev2"}]},
+    ])
+    assert merged["uploader"] == "old" and merged["uploaderId"] == "111"
+    assert merged["maintainers"] == [{"id": "333"}]
+    assert [item["id"] for item in merged["developers"]] == ["444", "555"]
+
+    import os
+    from unittest.mock import patch
+    import promote_module as promote
+
+    with patch.object(pm, "resolve_upstream_developers", return_value=[{"id": "666", "login": "upstream"}]):
+        resolved_identity = promote.trusted_promote_identity({"upstreamUrl": "https://github.com/upstream/demo"})
+    assert resolved_identity.get("developers") == [{"id": "666", "login": "upstream"}]
+
+    uploader_issue = {"user": {"login": "uploader", "id": 111}}
+    beta_identity = {"uploaderId": "111", "developers": [{"id": "444", "login": "dev"}], "maintainers": [{"id": "333"}]}
+    with patch.dict(os.environ, {"ACTOR_ID": "111", "ACTOR": "uploader"}):
+        identity = promote.require_promote_identity(uploader_issue, beta_identity)
+        assert identity["uploaderId"] == "111" and identity["developers"][0]["id"] == "444"
+    with patch.dict(os.environ, {"ACTOR_ID": "444", "ACTOR": "dev"}):
+        promote.require_promote_identity(uploader_issue, beta_identity)
+    with patch.dict(os.environ, {"ACTOR_ID": "364814996", "ACTOR": "LuoXiaohei-520"}):
+        promote.require_promote_identity(uploader_issue, beta_identity)
+    with patch.dict(os.environ, {"ACTOR_ID": "999", "ACTOR": "attacker"}):
+        try:
+            promote.require_promote_identity(uploader_issue, beta_identity)
+        except pm.PublishError:
+            pass
+        else:
+            raise AssertionError("陌生账号不应获得转正权限")
+    maintainer_issue = {"user": {"login": "maintainer", "id": 333}}
+    with patch.dict(os.environ, {"ACTOR_ID": "333", "ACTOR": "maintainer"}):
+        try:
+            promote.require_promote_identity(maintainer_issue, beta_identity)
+        except pm.PublishError:
+            pass
+        else:
+            raise AssertionError("显式维护者不应获得转正权限")
+    stranger_issue = {"user": {"login": "stranger", "id": 999}}
+    with patch.dict(os.environ, {"ACTOR_ID": "364814996", "ACTOR": "LuoXiaohei-520"}):
+        try:
+            promote.require_promote_identity(stranger_issue, beta_identity)
+        except pm.PublishError:
+            pass
+        else:
+            raise AssertionError("Issue 作者不是允许身份时管理员代触发也应拒绝")
+        promote.require_promote_identity({"user": {"login": "LuoXiaohei-520", "id": 364814996}}, {})
+    existing_entry = {"uploaderId": "111", "developers": [{"id": "444", "login": "dev"}], "maintainers": [{"id": "333"}]}
+    beta_entry = {"uploaderId": "111", "developers": [{"id": "555", "login": "dev2"}]}
+    with patch.dict(os.environ, {"ACTOR_ID": "555", "ACTOR": "dev2"}):
+        merged_identity = promote.require_promote_identity(
+            {"user": {"login": "dev2", "id": 555}}, beta_entry, existing_entry
+        )
+        assert {item["id"] for item in merged_identity["developers"]} == {"444", "555"}
+    legacy_existing = {"developers": [{"id": "444", "login": "dev"}]}
+    with patch.dict(os.environ, {"ACTOR_ID": "111", "ACTOR": "uploader"}):
+        try:
+            promote.require_promote_identity(uploader_issue, {"uploaderId": "111"}, legacy_existing)
+        except pm.PublishError:
+            pass
+        else:
+            raise AssertionError("旧正式版条目无 uploaderId 时不得凭测试版自称上传者身份放行")
+    with patch.dict(os.environ, {"ACTOR_ID": "444", "ACTOR": "dev"}):
+        legacy_identity = promote.require_promote_identity(
+            {"user": {"login": "dev", "id": 444}}, {"uploaderId": "111"}, legacy_existing
+        )
+        assert legacy_identity.get("developers") == [{"id": "444", "login": "dev"}]
     assert pm.github_repo_owner("https://github.com/LuZe0y/FucSuperX") == "LuZe0y"
     assert pm.github_repo_owner("https://github.com/LuZe0y/FucSuperX.git") == "LuZe0y"
     assert pm.github_repo_owner("https://github.com.evil.example/LuZe0y/FucSuperX") == ""
@@ -520,8 +592,16 @@ def check_upload_identity_security() -> None:
     assert "preservedExisting" in publish_src and "remove_index=False" in publish_src
     assert "resolve_upstream_developers" in publish_src and "developers" in publish_src
     promote_src = (root / "scripts/module-upload/promote_module.py").read_text(encoding="utf-8")
-    assert "require_admin_promote" in promote_src and "仅限站点管理员" in promote_src
-    assert "can_publish" in promote_src and "is_admin_user_id" in promote_src
+    assert "require_admin_promote" not in promote_src and "仅限站点管理员" not in promote_src
+    assert "require_promote_identity" in promote_src and "trusted_promote_identity" in promote_src
+    assert "仅原上传者、原始开源模块开发者或站点管理员" in promote_src
+    assert "apply_identity_to_meta(meta, identity)" in promote_src
+    assert "if any(key in beta_entry" not in promote_src
+    assert "is_admin_user_id" in promote_src
+    for name in ("AGENTS.md", ".github/copilot-instructions.md"):
+        rules = (root / name).read_text(encoding="utf-8")
+        assert "仅限站点管理员" not in rules and "不能直接转正" not in rules
+        assert "原上传者" in rules and "原始开源" in rules and "转正" in rules
     edit_src = (root / "scripts/module-upload/edit_module.py").read_text(encoding="utf-8")
     assert "resolve_upstream_developers" in edit_src
     assert "原始开源模块开发者" in module_template and "原始开源仓库开发者" in (root / ".github/ISSUE_TEMPLATE/module-upload.yml").read_text(encoding="utf-8")
@@ -544,11 +624,12 @@ def check_security_hardening() -> None:
     duplicate_src = (upload / "duplicate_detector.py").read_text(encoding="utf-8")
     assert "release_signing.verify_index(index)" in duplicate_src
     unlist_src = (upload / "unlist_module.py").read_text(encoding="utf-8")
-    assert 'Authorization": f"Bearer {base.GITEE_TOKEN}"' in unlist_src and "release_signing.verify_index(index)" in unlist_src
+    assert "base.gitee_request(" in unlist_src and "release_signing.verify_index(index)" in unlist_src
+    assert 'Authorization": f"Bearer {token}"' in unlist_src
     sync_review = (upload / "sync_review_index.py").read_text(encoding="utf-8")
     assert 'Authorization": f"Bearer {token}"' in sync_review and "redact_secrets" in sync_review
     promote_src = (upload / "promote_module.py").read_text(encoding="utf-8")
-    assert "require_admin_promote" in promote_src and "security_utils.safe_exception_text" in promote_src
+    assert "require_promote_identity" in promote_src and "security_utils.safe_exception_text" in promote_src
     downgrade_src = (upload / "downgrade_module.py").read_text(encoding="utf-8")
     assert "release_signing.verify_index(index)" in downgrade_src and "verify_module_entry(entry)" in downgrade_src
     announcement_src = (upload / "announcement_admin.py").read_text(encoding="utf-8")

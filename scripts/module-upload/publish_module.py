@@ -257,6 +257,60 @@ def apply_identity_to_meta(meta: dict[str, Any], entry: dict[str, Any]) -> None:
     meta.update(identity_from_entry(entry))
 
 
+def merge_identity_entries(entries: list[dict[str, Any]], *, resolve_developers: bool = False) -> dict[str, Any]:
+    """合并多个已验签索引条目的不可变身份；只信任索引里的 uploaderId 与 developers[].id。"""
+    uploader = ""
+    uploader_id = ""
+    maintainers: list[dict[str, str]] = []
+    seen_maintainer_ids: set[str] = set()
+    developers: list[dict[str, str]] = []
+    seen_developer_ids: set[str] = set()
+    sources = [item for item in entries if isinstance(item, dict)]
+    for item in sources:
+        login = str(item.get("uploader") or "").strip()
+        if login and not uploader:
+            uploader = login
+        uid = norm_user_id(item.get("uploaderId"))
+        if uid and not uploader_id:
+            uploader_id = uid
+        for entry in normalize_maintainers(item.get("maintainers")):
+            entry_id = norm_user_id(entry.get("id"))
+            if entry_id and entry_id not in seen_maintainer_ids:
+                seen_maintainer_ids.add(entry_id)
+                maintainers.append(entry)
+        for entry in normalize_developers(item.get("developers")):
+            entry_id = norm_user_id(entry.get("id"))
+            if entry_id and entry_id not in seen_developer_ids:
+                seen_developer_ids.add(entry_id)
+                developers.append(entry)
+    if resolve_developers and not developers:
+        urls: list[str] = []
+        for item in sources:
+            url = str(item.get("upstreamUrl") or "").strip()
+            if url and url not in urls:
+                urls.append(url)
+        for url in urls:
+            try:
+                resolved = resolve_upstream_developers(url)
+            except PublishError:
+                continue
+            for entry in normalize_developers(resolved):
+                entry_id = norm_user_id(entry.get("id"))
+                if entry_id and entry_id not in seen_developer_ids:
+                    seen_developer_ids.add(entry_id)
+                    developers.append(entry)
+    identity: dict[str, Any] = {}
+    if uploader:
+        identity["uploader"] = uploader
+    if uploader_id:
+        identity["uploaderId"] = uploader_id
+    if maintainers:
+        identity["maintainers"] = maintainers
+    if developers:
+        identity["developers"] = developers
+    return identity
+
+
 def is_allowed_attachment_url(value: Any, redirect: bool = False) -> bool:
     try:
         parsed = urlparse(str(value or "").strip())
