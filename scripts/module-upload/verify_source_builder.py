@@ -841,6 +841,12 @@ def check_cloud_hardening_round() -> None:
     announcement_src = (upload / "announcement_admin.py").read_text(encoding="utf-8")
     assert "is_official_announcement_image" in announcement_src
     assert 'host == "gitee.com" or' not in announcement_src
+    calendar_images = ann.load_calendar_images()
+    for calendar in (ann.load_festival_calendar(), ann.load_memorial_calendar()):
+        for event in calendar:
+            assert event["name"] in calendar_images, f"缺少公告配图：{event['name']}"
+    for image_url in calendar_images.values():
+        assert ann.is_official_announcement_image(image_url), image_url
 
     for name in ("unlist_module.py", "promote_module.py"):
         source = (upload / name).read_text(encoding="utf-8")

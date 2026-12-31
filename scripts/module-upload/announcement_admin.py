@@ -48,7 +48,9 @@ FESTIVAL_HOUR = 0
 FESTIVAL_LOOKAHEAD_DAYS = 30
 CALENDAR_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "announcement_festivals.json")
 MEMORIAL_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "announcement_memorials.json")
+CALENDAR_IMAGES_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "announcement_calendar_images.json")
 MAX_CALENDAR_BYTES = 256 * 1024
+MAX_CALENDAR_IMAGES_BYTES = 128 * 1024
 MAX_CALENDAR_EVENTS = 2000
 KNOWN_SECTIONS = ("公告类型", "公告内容", "定时日期", "定时时间", "图片插入")
 SECTION_RE = re.compile(r"(?m)^###[ \t]*(" + "|".join(KNOWN_SECTIONS) + r")[ \t]*$")
@@ -916,6 +918,38 @@ def load_memorial_calendar() -> list[dict[str, str]]:
     return _load_calendar(MEMORIAL_PATH, "memorial_", "纪念日")
 
 
+def load_calendar_images() -> dict[str, str]:
+    try:
+        if os.path.getsize(CALENDAR_IMAGES_PATH) > MAX_CALENDAR_IMAGES_BYTES:
+            raise AdminError("公告配图配置文件过大")
+        with open(CALENDAR_IMAGES_PATH, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except AdminError:
+        raise
+    except Exception as exc:
+        raise AdminError("读取公告配图配置失败") from exc
+    if not isinstance(data, dict) or not data:
+        raise AdminError("公告配图配置结构无效")
+    images: dict[str, str] = {}
+    for raw_name, raw_url in data.items():
+        if not isinstance(raw_name, str):
+            raise AdminError("公告配图名称无效")
+        name = raw_name.strip()
+        if not name or len(name) > 24 or any(ord(ch) < 32 for ch in name) or name in images:
+            raise AdminError("公告配图名称无效")
+        if not is_official_announcement_image(raw_url):
+            raise AdminError(f"公告配图链接无效：{name}")
+        images[name] = raw_url.strip()
+    return images
+
+
+def _calendar_event_images(calendar_images: dict[str, str], name: str) -> list[dict[str, Any]]:
+    url = calendar_images.get(name)
+    if not url:
+        raise AdminError(f"缺少{name}公告配图")
+    return [{"url": url, "afterLine": 0}]
+
+
 WISHES = {
     "立春": "东风解冻，草木初萌",
     "雨水": "春雨润物，万物生长",
@@ -1000,6 +1034,7 @@ def _merge_calendar_events(
     events: list[dict[str, str]],
     category: str,
     now_ms: int,
+    calendar_images: dict[str, str],
 ) -> tuple[list[str], list[str]]:
     existing = {item["id"]: item for item in store["announcements"] + store["pending"]}
     added: list[str] = []
@@ -1014,9 +1049,16 @@ def _merge_calendar_events(
             tzinfo=TZ,
         )
         timestamp = int(target.timestamp() * 1000)
+        wanted_images = _calendar_event_images(calendar_images, event["name"])
         current = existing.get(ident)
         if current is not None:
-            if current.get("category") == category and current.get("publishedAt") != timestamp:
+            if current.get("category") != category:
+                continue
+            moved = current.get("publishedAt") != timestamp
+            image_changed = current.get("images") != wanted_images
+            if not moved and not image_changed:
+                continue
+            if moved:
                 if current in store["announcements"]:
                     store["announcements"].remove(current)
                 else:
@@ -1024,7 +1066,8 @@ def _merge_calendar_events(
                 current["publishedAt"] = timestamp
                 current["publishedDate"] = event["date"]
                 (store["announcements"] if timestamp <= now_ms else store["pending"]).append(current)
-                updated.append(ident)
+            current["images"] = [dict(item) for item in wanted_images]
+            updated.append(ident)
             continue
         if any(
             item.get("category") == "scheduled"
@@ -1041,6 +1084,7 @@ def _merge_calendar_events(
                 "publishedAt": timestamp,
                 "publishedDate": event["date"],
                 "category": category,
+                "images": wanted_images,
             }
         )
         if timestamp <= now_ms:
@@ -1069,11 +1113,12 @@ def run_festival_sync() -> int:
     if not events and not memorials:
         print("没有需要添加的节日节气或纪念日公告")
         return 0
+    calendar_images = load_calendar_images()
     last_error: AdminError | None = None
     for attempt in range(5):
         store, sha = read_store()
-        added, updated = _merge_calendar_events(store, events, "festival", now_ms)
-        added_m, updated_m = _merge_calendar_events(store, memorials, "memorial", now_ms)
+        added, updated = _merge_calendar_events(store, events, "festival", now_ms, calendar_images)
+        added_m, updated_m = _merge_calendar_events(store, memorials, "memorial", now_ms, calendar_images)
         added += added_m
         updated += updated_m
         if not added and not updated:
