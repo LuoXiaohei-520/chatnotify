@@ -768,15 +768,41 @@ def check_cloud_hardening_round() -> None:
     assert "cleanup.module_image_paths(module_id)" in (upload / "promote_module.py").read_text(encoding="utf-8")
     assert hasattr(atomic, "mutate_live_index")
 
+    # 纯按钮工具模块（宿主不加载 DEX）转正时必须允许非 dex 占位代码，其他模块仍严格拒绝。
+    assert pm.is_utility_tool_module("com-vivo-superx-unlock")
+    utility_meta = dict(base_meta, id="com-vivo-superx-unlock")
+    utility_meta_bytes = json.dumps(utility_meta, ensure_ascii=False).encode("utf-8")
+    try:
+        pm.parse_module_files(utility_meta_bytes, b"encrypted-placeholder")
+    except pm.PublishError as exc:
+        assert "dex" in str(exc)
+    else:
+        raise AssertionError("普通模块的非 dex classes.dex 未被拒绝")
+    _, utility_dex = pm.parse_module_files(utility_meta_bytes, b"encrypted-placeholder", allow_non_dex=True)
+    assert utility_dex == b"encrypted-placeholder"
+    promote_src = (upload / "promote_module.py").read_text(encoding="utf-8")
+    duplicate_src = (upload / "duplicate_detector.py").read_text(encoding="utf-8")
+    publish_src = (upload / "publish_module.py").read_text(encoding="utf-8")
+    assert "allow_non_dex" in promote_src and "is_utility_tool_module" in promote_src
+    assert "is_utility_tool_module" in duplicate_src
+    for needle in ("MAX_GITEE_ATTEMPTS", "GITEE_WRITE_TIMEOUT", "git_blob_sha", "is_retryable_gitee_status"):
+        assert needle in publish_src, f"publish_module.py 缺少 Gitee 写入重试标记：{needle}"
+    for name in ("version_history.py", "atomic_index.py", "unlist_module.py"):
+        src = (upload / name).read_text(encoding="utf-8")
+        assert "requests.RequestException" in src and "is_retryable_gitee_status" in src, f"{name} 缺少 Gitee 网络重试"
+
     agents = (root / "AGENTS.md").read_text(encoding="utf-8")
     copilot = (root / ".github/copilot-instructions.md").read_text(encoding="utf-8")
     readme = (root / "README.md").read_text(encoding="utf-8")
     lessons = (root / "scripts/module-upstream/FIX_LESSONS.md").read_text(encoding="utf-8")
     for text, label in ((agents, "AGENTS.md"), (copilot, ".github/copilot-instructions.md")):
-        for needle in ("normalize_source_name", "256KB", "2MB", "check_cloud_hardening_round", "SafeNet.validateUrl()"):
+        for needle in (
+            "normalize_source_name", "256KB", "2MB", "check_cloud_hardening_round",
+            "SafeNet.validateUrl()", "纯按钮工具模块", "GITEE_WRITE_TIMEOUT", "allow_non_dex",
+        ):
             assert needle in text, f"{label} 缺少安全加固规则：{needle}"
-    assert "云端发布链路安全加固" in readme and "check_cloud_hardening_round" in readme
-    assert "云端发布链路二次审计" in lessons and "preview" in lessons
+    assert "对话通知匣子" in readme and "http://" not in readme and "https://" not in readme
+    assert "模块转正超时" in lessons and "check_cloud_hardening_round" in lessons
 
 
 if __name__ == "__main__":

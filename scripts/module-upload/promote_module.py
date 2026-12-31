@@ -40,14 +40,30 @@ TITLE_RE = re.compile(r"^\[模块转正\]\s*([A-Za-z0-9_-]{1,48})\s*$")
 
 
 def fetch_beta_entry(module_id: str) -> dict[str, Any]:
-    response = requests.get(
-        f"{BETA_RAW_BASE}/modules.json",
-        params={"t": int(time.time() * 1000)},
-        headers={"Cache-Control": "no-cache", "Pragma": "no-cache"},
-        timeout=45,
-    )
-    if response.status_code != 200:
-        raise pub.PublishError(f"读取测试版模块索引失败（HTTP {response.status_code}）")
+    last_error: Exception | None = None
+    for attempt in range(3):
+        try:
+            response = requests.get(
+                f"{BETA_RAW_BASE}/modules.json",
+                params={"t": int(time.time() * 1000) + attempt},
+                headers={"Cache-Control": "no-cache", "Pragma": "no-cache"},
+                timeout=45,
+            )
+        except requests.RequestException as exc:
+            last_error = exc
+            time.sleep(3 * (attempt + 1))
+            continue
+        if response.status_code == 200:
+            break
+        last_error = pub.PublishError(f"读取测试版模块索引失败（HTTP {response.status_code}）")
+        if pub.is_retryable_gitee_status(response.status_code) and attempt < 2:
+            time.sleep(3 * (attempt + 1))
+            continue
+        raise last_error
+    else:
+        if isinstance(last_error, requests.RequestException):
+            raise pub.PublishError(f"读取测试版模块索引失败：网络请求超时/异常：{last_error}")
+        raise last_error or pub.PublishError("读取测试版模块索引失败")
     try:
         index = response.json()
     except ValueError as exc:
@@ -66,21 +82,39 @@ def fetch_beta_entry(module_id: str) -> dict[str, Any]:
 
 
 def download_beta_package(module_id: str, entry: dict[str, Any]) -> bytes:
-    response = requests.get(
-        f"{BETA_RAW_BASE}/modules/{module_id}.zip",
-        params={"t": int(time.time() * 1000)},
-        headers={"Cache-Control": "no-cache", "Pragma": "no-cache"},
-        timeout=90,
-    )
-    if response.status_code != 200:
-        raise pub.PublishError(f"下载测试版模块包失败（HTTP {response.status_code}）")
     expected_md5 = str(entry.get("md5") or "").strip().lower()
     expected_sha256 = str(entry.get("sha256") or "").strip().lower()
-    if expected_md5 and hashlib.md5(response.content).hexdigest() != expected_md5:
-        raise pub.PublishError("测试版模块包 MD5 校验失败，可能仍在同步中，请稍后重试")
-    if hashlib.sha256(response.content).hexdigest() != expected_sha256:
-        raise pub.PublishError("测试版模块包 SHA-256 校验失败，可能仍在同步中，请稍后重试")
-    return response.content
+    last_error: Exception | None = None
+    for attempt in range(3):
+        try:
+            response = requests.get(
+                f"{BETA_RAW_BASE}/modules/{module_id}.zip",
+                params={"t": int(time.time() * 1000) + attempt},
+                headers={"Cache-Control": "no-cache", "Pragma": "no-cache"},
+                timeout=90,
+            )
+        except requests.RequestException as exc:
+            last_error = exc
+            time.sleep(3 * (attempt + 1))
+            continue
+        if response.status_code != 200:
+            last_error = pub.PublishError(f"下载测试版模块包失败（HTTP {response.status_code}）")
+            if pub.is_retryable_gitee_status(response.status_code) and attempt < 2:
+                time.sleep(3 * (attempt + 1))
+                continue
+            raise last_error
+        if expected_md5 and hashlib.md5(response.content).hexdigest() != expected_md5:
+            last_error = pub.PublishError("测试版模块包 MD5 校验失败，可能仍在同步中，请稍后重试")
+            time.sleep(3 * (attempt + 1))
+            continue
+        if hashlib.sha256(response.content).hexdigest() != expected_sha256:
+            last_error = pub.PublishError("测试版模块包 SHA-256 校验失败，可能仍在同步中，请稍后重试")
+            time.sleep(3 * (attempt + 1))
+            continue
+        return response.content
+    if isinstance(last_error, requests.RequestException):
+        raise pub.PublishError(f"下载测试版模块包失败：网络请求超时/异常：{last_error}")
+    raise last_error or pub.PublishError("下载测试版模块包失败")
 
 
 def github_comment_and_close(ok: bool, result: dict[str, Any] | None, error: str | None) -> None:
@@ -172,7 +206,8 @@ def promote(module_id: str, beta_entry: dict[str, Any] | None = None) -> dict[st
     if beta_entry is None:
         beta_entry = fetch_beta_entry(module_id)
     raw_zip = download_beta_package(module_id, beta_entry)
-    meta, dex = pub.load_package(raw_zip)
+    allow_non_dex = pub.is_utility_tool_module(module_id)
+    meta, dex = pub.load_package(raw_zip, allow_non_dex=allow_non_dex)
     if meta.get("id") != module_id:
         raise pub.PublishError("测试版模块包内的 id 与请求发布的模块不一致")
     if meta.get("versionCode") != beta_entry.get("versionCode"):
@@ -219,7 +254,7 @@ def promote(module_id: str, beta_entry: dict[str, Any] | None = None) -> dict[st
                             raise pub.PublishError("正式版模块包超过 16MB 上限")
                         chunks.append(chunk)
                     stable_bytes = b"".join(chunks)
-                stable_meta, stable_dex = pub.load_package(stable_bytes)
+                stable_meta, stable_dex = pub.load_package(stable_bytes, allow_non_dex=allow_non_dex)
                 if (
                     pub.public_meta(stable_meta) != pub.public_meta(meta)
                     or stable_dex != dex

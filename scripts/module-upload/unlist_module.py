@@ -59,21 +59,45 @@ def github_close(reason: str) -> None:
 
 
 def delete_file(path: str, message: str) -> None:
-    sha = base.get_file_sha(path)
-    if not sha:
-        return
-    response = requests.delete(
-        f"{base.GITEE_API}/repos/{base.GITEE_REPO}/contents/{quote(path, safe='')}",
-        params={
-            "sha": sha,
-            "message": message,
-            "branch": base.GITEE_BRANCH,
-        },
-        headers={"Authorization": f"Bearer {base.GITEE_TOKEN}", "Accept": "application/json"},
-        timeout=60,
-    )
-    if response.status_code not in (200, 204):
+    last_error: Exception | None = None
+    for attempt in range(4):
+        try:
+            sha = base.get_file_sha(path)
+            if not sha:
+                return
+            response = base.gitee_request(
+                "DELETE",
+                f"contents/{quote(path, safe='')}",
+                params={
+                    "sha": sha,
+                    "message": message,
+                    "branch": base.GITEE_BRANCH,
+                },
+                timeout=120,
+            )
+        except requests.RequestException as exc:
+            last_error = exc
+            try:
+                if base.get_file_sha(path) is None:
+                    return
+            except requests.RequestException:
+                pass
+            time.sleep(3 * (attempt + 1))
+            continue
+        if response.status_code in (200, 204):
+            return
+        if response.status_code == 404:
+            return
+        if (response.status_code in (400, 409, 412, 422) or base.is_retryable_gitee_status(response.status_code)) and attempt < 3:
+            last_error = base.publish_api_error(f"删除 {path} ", response)
+            time.sleep(3 * (attempt + 1))
+            continue
         raise base.publish_api_error(f"删除 {path} ", response)
+    if isinstance(last_error, requests.RequestException):
+        raise base.PublishError(
+            f"删除 {path} 失败：网络请求超时/异常，已重试 4 次：{security_utils.safe_exception_text(last_error)}"
+        )
+    raise last_error or base.PublishError(f"删除 {path} 失败")
 
 
 def module_image_paths(module_id: str) -> list[str]:

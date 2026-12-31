@@ -129,7 +129,7 @@ def find_downgrade_target(
         if raw is None:
             continue
         try:
-            meta, dex = pub.load_package(raw)
+            meta, dex = pub.load_package(raw, allow_non_dex=pub.is_utility_tool_module(module_id))
         except pub.PublishError:
             continue
         if meta.get("id") != module_id:

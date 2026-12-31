@@ -45,6 +45,11 @@ MODULE_UPDATE_PREFIX = "[模块更新]"
 ENTRY_RE = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$.]*$")
 SCOPE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+$")
 URL_RE = re.compile(r"https?://[^\s<>\"'\)]+")
+# 宿主内置的纯按钮工具模块不加载 classes.dex，包内代码字段是加密占位数据，允许非 dex 内容。
+UTILITY_TOOL_MODULE_IDS = frozenset({"com-vivo-superx-unlock"})
+RETRYABLE_GITEE_STATUSES = frozenset({429, 500, 502, 503, 504})
+MAX_GITEE_ATTEMPTS = 4
+GITEE_WRITE_TIMEOUT = 300
 MAX_UPLOAD_BYTES = 80 * 1024 * 1024
 MAX_MODULE_BYTES = 16 * 1024 * 1024
 MAX_DEX_BYTES = 12 * 1024 * 1024
@@ -94,6 +99,14 @@ def norm_user_id(value: Any) -> str:
 
 def is_admin_user_id(value: Any) -> bool:
     return norm_user_id(value) == OWNER_ID
+
+
+def is_utility_tool_module(module_id: Any) -> bool:
+    return str(module_id or "").strip() in UTILITY_TOOL_MODULE_IDS
+
+
+def is_retryable_gitee_status(status_code: int) -> bool:
+    return status_code in RETRYABLE_GITEE_STATUSES
 
 
 def current_actor_id() -> str:
@@ -652,13 +665,20 @@ def download_attachment(url: str, gh_token: str = "") -> bytes:
     )
 
 
-def parse_module_files(meta_bytes: bytes, dex: bytes) -> tuple[dict[str, Any], bytes]:
+def parse_module_files(
+    meta_bytes: bytes,
+    dex: bytes,
+    *,
+    allow_non_dex: bool = False,
+) -> tuple[dict[str, Any], bytes]:
     if len(meta_bytes) > MAX_MODULE_JSON_BYTES:
         raise PublishError("module.json 超过 256KB 上限")
     if len(dex) > MAX_DEX_BYTES:
         raise PublishError("classes.dex 超过 12MB 上限")
-    if not dex.startswith(b"dex\n"):
+    if not allow_non_dex and not dex.startswith(b"dex\n"):
         raise PublishError("classes.dex 不是有效的 dex 文件")
+    if allow_non_dex and not dex:
+        raise PublishError("classes.dex 为空")
     try:
         meta = json.loads(meta_bytes.decode("utf-8-sig"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -670,7 +690,7 @@ def parse_module_files(meta_bytes: bytes, dex: bytes) -> tuple[dict[str, Any], b
     return meta, dex
 
 
-def load_package(raw_zip: bytes) -> tuple[dict[str, Any], bytes]:
+def load_package(raw_zip: bytes, *, allow_non_dex: bool = False) -> tuple[dict[str, Any], bytes]:
     if not raw_zip or len(raw_zip) > MAX_MODULE_BYTES:
         raise PublishError("模块包为空或超过 16MB 上限")
     try:
@@ -686,7 +706,7 @@ def load_package(raw_zip: bytes) -> tuple[dict[str, Any], bytes]:
             dex = archive.read("classes.dex")
     except zipfile.BadZipFile:
         raise PublishError("模块包不是有效的 zip 文件")
-    return parse_module_files(meta_bytes, dex)
+    return parse_module_files(meta_bytes, dex, allow_non_dex=allow_non_dex)
 
 
 def find_aapt2() -> str:
@@ -2859,22 +2879,48 @@ def fetch_index() -> dict[str, Any]:
     return index
 
 
-def gitee_request(method: str, path: str, *, params: dict[str, Any] | None = None, payload: dict[str, Any] | None = None) -> requests.Response:
+def gitee_request(
+    method: str,
+    path: str,
+    *,
+    params: dict[str, Any] | None = None,
+    payload: dict[str, Any] | None = None,
+    timeout: int = 60,
+) -> requests.Response:
     if not GITEE_TOKEN:
         raise PublishError("服务端未配置 GITEE_TOKEN，无法发布到模块仓库")
     headers = {
         "Authorization": f"Bearer {GITEE_TOKEN}",
         "Accept": "application/json",
     }
-    response = requests.request(
-        method,
-        f"{GITEE_API}/repos/{GITEE_REPO}/{path.lstrip('/')}",
-        params=params,
-        headers=headers,
-        json=payload,
-        timeout=60,
-    )
-    return response
+    url = f"{GITEE_API}/repos/{GITEE_REPO}/{path.lstrip('/')}"
+    attempts = 3 if method.upper() == "GET" else 1
+    last_error: requests.RequestException | None = None
+    for attempt in range(attempts):
+        try:
+            response = requests.request(
+                method,
+                url,
+                params=params,
+                headers=headers,
+                json=payload,
+                timeout=timeout,
+            )
+        except requests.RequestException as exc:
+            last_error = exc
+            if attempt + 1 < attempts:
+                time.sleep(2 * (attempt + 1))
+                continue
+            raise
+        if method.upper() == "GET" and is_retryable_gitee_status(response.status_code) and attempt + 1 < attempts:
+            time.sleep(2 * (attempt + 1))
+            continue
+        return response
+    raise last_error or PublishError("Gitee 请求失败")
+
+
+def git_blob_sha(content: bytes) -> str:
+    return hashlib.sha1(f"blob {len(content)}\0".encode("ascii") + content).hexdigest()
 
 
 def get_file_sha(path: str) -> str | None:
@@ -2906,19 +2952,70 @@ def publish_api_error(action: str, response: requests.Response) -> PublishError:
 
 
 def put_file(path: str, content: bytes, message: str) -> None:
-    sha = get_file_sha(path)
-    payload: dict[str, Any] = {
-        "content": base64.b64encode(content).decode("ascii"),
-        "message": message,
-        "branch": GITEE_BRANCH,
-    }
-    if sha:
-        payload["sha"] = sha
-        response = gitee_request("PUT", f"contents/{quote(path, safe='')}", payload=payload)
-    else:
-        response = gitee_request("POST", f"contents/{quote(path, safe='')}", payload=payload)
-    if response.status_code not in (200, 201):
-        raise publish_api_error(f"写入 {path} ", response)
+    """写入仓库文件；Gitee API 超时或 5xx 时按最新 sha 重试，并确认文件是否已落盘。"""
+    expected_blob = git_blob_sha(content)
+    encoded = base64.b64encode(content).decode("ascii")
+    last_error: Exception | None = None
+    last_response: requests.Response | None = None
+    for attempt in range(MAX_GITEE_ATTEMPTS):
+        try:
+            sha = get_file_sha(path)
+        except requests.RequestException as exc:
+            last_error = exc
+            if attempt + 1 < MAX_GITEE_ATTEMPTS:
+                time.sleep(3 * (attempt + 1))
+                continue
+            break
+        if sha == expected_blob:
+            return
+        payload: dict[str, Any] = {
+            "content": encoded,
+            "message": message,
+            "branch": GITEE_BRANCH,
+        }
+        if sha:
+            payload["sha"] = sha
+        try:
+            response = gitee_request(
+                "PUT" if sha else "POST",
+                f"contents/{quote(path, safe='')}",
+                payload=payload,
+                timeout=GITEE_WRITE_TIMEOUT,
+            )
+        except requests.RequestException as exc:
+            last_error = exc
+            try:
+                if get_file_sha(path) == expected_blob:
+                    return
+            except requests.RequestException:
+                pass
+            if attempt + 1 < MAX_GITEE_ATTEMPTS:
+                time.sleep(3 * (attempt + 1))
+                continue
+            break
+        if response.status_code in (200, 201):
+            return
+        last_response = response
+        last_error = publish_api_error(f"写入 {path} ", response)
+        if is_retryable_gitee_status(response.status_code) and attempt + 1 < MAX_GITEE_ATTEMPTS:
+            try:
+                if get_file_sha(path) == expected_blob:
+                    return
+            except requests.RequestException:
+                pass
+            time.sleep(3 * (attempt + 1))
+            continue
+        raise last_error
+    if isinstance(last_error, requests.RequestException):
+        raise PublishError(
+            f"写入 {path} 失败：网络请求超时/异常，已重试 {MAX_GITEE_ATTEMPTS} 次："
+            f"{security_utils.safe_exception_text(last_error)}"
+        )
+    if last_error is not None:
+        raise last_error
+    if last_response is not None:
+        raise publish_api_error(f"写入 {path} ", last_response)
+    raise PublishError(f"写入 {path} 失败：已重试 {MAX_GITEE_ATTEMPTS} 次仍未成功")
 
 
 def verify_online(module_id: str, version_code: int, zip_bytes: bytes) -> None:

@@ -9,14 +9,21 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+import requests
+
 
 def record_version(pub: Any, module_id: str, version: str, version_code: int, message: str = "") -> None:
     if not module_id or not isinstance(version_code, int) or version_code <= 0:
         return
     version_text = str(version or "").strip()
     last_error: Exception | None = None
-    for attempt in range(5):
-        response = pub.gitee_request("GET", "contents/versions.json", params={"ref": pub.GITEE_BRANCH})
+    for attempt in range(6):
+        try:
+            response = pub.gitee_request("GET", "contents/versions.json", params={"ref": pub.GITEE_BRANCH})
+        except requests.RequestException as exc:
+            last_error = exc
+            time.sleep(2 + attempt * 2)
+            continue
         sha = None
         history: dict[str, Any] = {"schema": 1, "versions": {}}
         if response.status_code == 200:
@@ -56,12 +63,19 @@ def record_version(pub: Any, module_id: str, version: str, version_code: int, me
         }
         if sha:
             payload["sha"] = sha
-        put = pub.gitee_request("PUT", "contents/versions.json", payload=payload)
+        try:
+            put = pub.gitee_request("PUT", "contents/versions.json", payload=payload, timeout=120)
+        except requests.RequestException as exc:
+            last_error = exc
+            time.sleep(2 + attempt * 2)
+            continue
         if put.status_code in (200, 201):
             return
-        if put.status_code in (400, 409, 412, 422):
+        if put.status_code in (400, 409, 412, 422) or getattr(pub, "is_retryable_gitee_status", lambda _: False)(put.status_code):
             last_error = pub.publish_api_error("更新版本列表", put)
             time.sleep(1 + attempt)
             continue
         raise pub.publish_api_error("更新版本列表", put)
+    if isinstance(last_error, requests.RequestException):
+        raise pub.PublishError(f"更新版本列表失败：网络请求超时/异常：{last_error}")
     raise last_error or pub.PublishError("更新版本列表失败：多次写入冲突")

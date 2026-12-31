@@ -344,6 +344,9 @@ def check_duplicate(meta: dict[str, Any], dex: bytes) -> None:
                 continue
             if existing_id == candidate_id:
                 same_id_entries.append((channel, existing_id, item))
+            elif base.is_utility_tool_module(existing_id):
+                # 纯按钮工具模块的 classes.dex 是加密占位数据，不参与代码查重。
+                continue
             else:
                 targets.append((channel, existing_id, item))
 

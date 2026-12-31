@@ -332,7 +332,7 @@ def main() -> int:
             raise pub.PublishError("线上模块包 SHA-256 与索引不一致，请稍后重试")
         if not release_signing.verify_module_entry(current):
             raise pub.PublishError("线上模块包签名校验失败，已拒绝修改")
-        meta, dex = pub.load_package(old_zip)
+        meta, dex = pub.load_package(old_zip, allow_non_dex=pub.is_utility_tool_module(module_id))
         if meta.get("id") != module_id:
             raise pub.PublishError("模块包内的 id 与修改目标不一致")
         old_meta = dict(current)

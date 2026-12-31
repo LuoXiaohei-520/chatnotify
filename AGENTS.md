@@ -176,3 +176,9 @@
 - 下架与转正清理图片只能按 `images/{module_id}-*` / `images/{module_id}.*` 的归属规则删除（`module_image_paths`），禁止根据模块条目里的 `preview` 字段解析任意 `/raw/master/images/...` 路径删除其他模块图片。
 - 宿主 `SafeNet.validateUrl()` 除协议、域名和用户信息外必须拒绝非标准端口：`https` 只允许默认 443，`http` 仅允许默认 80，显式写出的其他端口一律抛出 `IOException`，重定向逐跳复用同一校验。
 - 回归门禁：`verify_source_builder.py` 的 `check_cloud_hardening_round` 必须断言非法源码路径/包名拒绝、`module.json` 未知字段剔除与 256KB 上限、索引单条/整份上限、两个缺失 import、公告图片固定提交白名单与 `validate_images` 拒绝非固定链接、下架/转正不再读取 `preview` 删图；修改上述文件后必须跑完整校验并在发布后回读线上索引/公告数据确认兼容。
+
+## 25. 模块转正必须支持纯按钮工具模块，并容忍 Gitee 写接口超时
+
+- 纯按钮工具模块 `com-vivo-superx-unlock` 的 `classes.dex` 是加密占位数据，宿主 `isUtilityToolModule` 不加载其 DEX；转正、修改信息、降级和查重读取该模块时必须使用 `publish_module.is_utility_tool_module()` 放行非 dex 占位内容（`load_package(..., allow_non_dex=True)` 或直接跳过代码查重），其他模块仍严格校验 `dex\n` 魔数。禁止在转正时对所有模块放宽 dex 校验。
+- Gitee contents API 写入可能超时：`gitee_request` 的 GET 请求和 `put_file` / `atomic_index.mutate_live_index` / `version_history.record_version` / 下架删文件都必须对网络异常与 429/5xx 做重试；`publish_module.py` 写入超时使用 `GITEE_WRITE_TIMEOUT=300`、最多 `MAX_GITEE_ATTEMPTS=4` 次，每次用 `git_blob_sha` 对比线上文件 blob sha，若上次超时实际已写入则直接视为成功，避免重复提交或误报失败。转正失败评论必须包含具体哪个文件写入失败或重试耗尽原因，不能只报裸 `TimeoutError`。
+- 回归门禁：`verify_source_builder.py` 的 `check_cloud_hardening_round` 必须断言纯按钮工具模块默认仍被拒绝非 dex、`allow_non_dex=True` 可解析、`promote_module.py` 与 `duplicate_detector.py` 使用 `is_utility_tool_module`、`publish_module.py` 含 `MAX_GITEE_ATTEMPTS` / `GITEE_WRITE_TIMEOUT` / `git_blob_sha` / `is_retryable_gitee_status`，以及 `atomic_index.py` / `version_history.py` / `unlist_module.py` 的 `requests.RequestException` 重试。已发生事故：#48/#49 转正因 Gitee API 写超时失败，#50 因 `com-vivo-superx-unlock` 占位 dex 被误判非有效 dex 而失败。

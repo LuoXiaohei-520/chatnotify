@@ -10,6 +10,8 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
+import requests
+
 import release_signing
 import version_history
 
@@ -41,10 +43,15 @@ def is_index_conflict(response: Any) -> bool:
 
 
 def mutate_live_index(pub: Any, message: str, mutate: Callable[[dict[str, Any]], bool]) -> None:
-    """基于最新索引做局部合并；写入携带当前 sha，冲突时重新读取后重试。"""
+    """基于最新索引做局部合并；写入携带当前 sha，冲突或网络超时时重新读取后重试。"""
     last_error: Exception | None = None
     for attempt in range(5):
-        index, sha = read_live_index(pub)
+        try:
+            index, sha = read_live_index(pub)
+        except requests.RequestException as exc:
+            last_error = exc
+            time.sleep(2 + attempt * 2)
+            continue
         if mutate(index) is False:
             return
         index["updatedAt"] = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
@@ -65,14 +72,23 @@ def mutate_live_index(pub: Any, message: str, mutate: Callable[[dict[str, Any]],
             "branch": pub.GITEE_BRANCH,
             "sha": sha,
         }
-        response = pub.gitee_request("PUT", "contents/modules.json", payload=payload)
+        try:
+            response = pub.gitee_request("PUT", "contents/modules.json", payload=payload, timeout=120)
+        except requests.RequestException as exc:
+            last_error = exc
+            if attempt < 4:
+                time.sleep(2 + attempt * 2)
+                continue
+            raise
         if response.status_code in (200, 201):
             return
-        if is_index_conflict(response):
+        if is_index_conflict(response) or getattr(pub, "is_retryable_gitee_status", lambda _: False)(response.status_code):
             last_error = pub.publish_api_error("更新模块索引", response)
             time.sleep(1 + attempt)
             continue
         raise pub.publish_api_error("更新模块索引", response)
+    if isinstance(last_error, requests.RequestException):
+        raise pub.PublishError(f"更新模块索引失败：网络请求超时/异常：{last_error}")
     raise last_error or pub.PublishError("更新模块索引失败：多次写入冲突")
 
 
