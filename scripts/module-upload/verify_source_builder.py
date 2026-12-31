@@ -840,6 +840,7 @@ def check_cloud_hardening_round() -> None:
         raise AssertionError("未固定提交的公告图片未被拒绝")
     announcement_src = (upload / "announcement_admin.py").read_text(encoding="utf-8")
     assert "is_official_announcement_image" in announcement_src
+    assert "ensure_ascii=True" in announcement_src
     assert 'host == "gitee.com" or' not in announcement_src
     calendar_images = ann.load_calendar_images()
     for calendar in (ann.load_festival_calendar(), ann.load_memorial_calendar()):

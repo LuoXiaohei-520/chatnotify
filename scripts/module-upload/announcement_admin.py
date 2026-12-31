@@ -794,7 +794,8 @@ def read_store() -> tuple[dict[str, Any], str | None]:
 
 
 def write_store(store: dict[str, Any], sha: str | None, message: str) -> HttpResponse:
-    content = (json.dumps(store, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    # 纯 ASCII JSON 转义，避免 Gitee raw 对中文纪念日公告误判 451。
+    content = (json.dumps(store, ensure_ascii=True, indent=2) + "\n").encode("utf-8")
     payload: dict[str, Any] = {
         "content": base64.b64encode(content).decode("ascii"),
         "message": message,
