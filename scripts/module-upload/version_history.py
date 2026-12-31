@@ -56,10 +56,10 @@ def record_version(pub: Any, module_id: str, version: str, version_code: int, me
         history["updatedAt"] = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
         history_bytes = (json.dumps(history, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         history_message = message or f"更新版本列表 {module_id} {version_text} ({version_code})"
-        put_via_git = getattr(pub, "put_file_via_git", None)
-        if callable(put_via_git):
+        put_file = getattr(pub, "put_file", None)
+        if callable(put_file):
             try:
-                put_via_git("versions.json", history_bytes, history_message)
+                put_file("versions.json", history_bytes, history_message)
                 return
             except (requests.RequestException, pub.PublishError) as exc:
                 last_error = exc

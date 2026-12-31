@@ -73,6 +73,13 @@ def mutate_live_index(pub: Any, message: str, mutate: Callable[[dict[str, Any]],
                 return
             except (requests.RequestException, pub.PublishError) as exc:
                 last_error = exc
+                api_fallback = getattr(pub, "_put_file_via_api", None)
+                if callable(api_fallback) and len(index_bytes) <= getattr(pub, "API_FALLBACK_MAX_BYTES", 512 * 1024):
+                    try:
+                        api_fallback("modules.json", index_bytes, message)
+                        return
+                    except (requests.RequestException, pub.PublishError) as api_exc:
+                        last_error = api_exc
                 if attempt < 4:
                     time.sleep(2 + attempt * 2)
                     continue

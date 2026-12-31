@@ -51,8 +51,9 @@ RETRYABLE_GITEE_STATUSES = frozenset({429, 500, 502, 503, 504})
 MAX_GITEE_ATTEMPTS = 4
 GITEE_WRITE_TIMEOUT = 300
 # Gitee contents API 写大文件很慢，超过该大小改走 Git 推送，避免单次写入超时。
-GIT_PUSH_THRESHOLD = 0
-GIT_PUSH_ATTEMPTS = 3
+GIT_PUSH_THRESHOLD = 64 * 1024
+API_FALLBACK_MAX_BYTES = 512 * 1024
+GIT_PUSH_ATTEMPTS = 5
 GIT_PUSH_TIMEOUT = 180
 MAX_UPLOAD_BYTES = 80 * 1024 * 1024
 MAX_MODULE_BYTES = 16 * 1024 * 1024
@@ -3097,11 +3098,8 @@ def delete_file_via_git(path: str, message: str) -> None:
     raise PublishError(f"经 Git 删除 {path} 失败：{last_error or '未知错误'}")
 
 
-def put_file(path: str, content: bytes, message: str) -> None:
-    """写入仓库文件；默认经 Git 推送，小文件兜底才走 contents API 重试。"""
-    if len(content) >= GIT_PUSH_THRESHOLD:
-        put_file_via_git(path, content, message)
-        return
+def _put_file_via_api(path: str, content: bytes, message: str) -> None:
+    """经 Gitee contents API 写入文件，超时或 5xx 时按最新 sha 重试。"""
     expected_blob = git_blob_sha(content)
     encoded = base64.b64encode(content).decode("ascii")
     last_error: Exception | None = None
@@ -3165,6 +3163,18 @@ def put_file(path: str, content: bytes, message: str) -> None:
     if last_response is not None:
         raise publish_api_error(f"写入 {path} ", last_response)
     raise PublishError(f"写入 {path} 失败：已重试 {MAX_GITEE_ATTEMPTS} 次仍未成功")
+
+
+def put_file(path: str, content: bytes, message: str) -> None:
+    """写入仓库文件；大文件走 Git 推送，小文件直接走 contents API，Git 失败时小文件回退 API。"""
+    if len(content) >= GIT_PUSH_THRESHOLD:
+        try:
+            put_file_via_git(path, content, message)
+            return
+        except PublishError:
+            if len(content) > API_FALLBACK_MAX_BYTES:
+                raise
+    _put_file_via_api(path, content, message)
 
 
 def verify_online(module_id: str, version_code: int, zip_bytes: bytes) -> None:
