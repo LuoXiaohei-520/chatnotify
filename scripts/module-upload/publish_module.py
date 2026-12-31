@@ -2984,12 +2984,19 @@ def put_file_via_git(path: str, content: bytes, message: str) -> None:
                 return subprocess.run(command, capture_output=True, text=True, timeout=timeout, env=env)
 
             clone = run_git(
-                ["clone", "--quiet", "--depth", "1", "--single-branch", "--branch", GITEE_BRANCH, git_url, workdir],
+                [
+                    "clone", "--quiet", "--filter=blob:none", "--no-checkout",
+                    "--depth", "1", "--single-branch", "--branch", GITEE_BRANCH, git_url, workdir,
+                ],
                 use_dir=False,
             )
             if clone.returncode != 0:
                 last_error = _sanitize_git_output(clone.stderr or clone.stdout)
             else:
+                read_tree = run_git(["read-tree", "HEAD"])
+                if read_tree.returncode != 0:
+                    last_error = _sanitize_git_output(read_tree.stderr or read_tree.stdout)
+                    continue
                 target = Path(workdir) / path
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(content)
