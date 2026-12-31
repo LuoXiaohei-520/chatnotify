@@ -97,7 +97,7 @@ body:
     attributes:
       label: "更新日志"
       description: "每行一条，提交后自动编号；清空可移除"
-      value: "1. 修复王者荣耀解锁黑名单限制并转为普通映射后仍然重叠触发定制映射的问题"
+      value: "1. 新增五操作（注：仅供学习和参考交流，请勿用于现实世界的违规场景！）"
     validations:
       required: false
   - type: textarea
