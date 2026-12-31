@@ -59,6 +59,10 @@ def github_close(reason: str) -> None:
 
 
 def delete_file(path: str, message: str) -> None:
+    delete_via_git = getattr(base, "delete_file_via_git", None)
+    if callable(delete_via_git):
+        delete_via_git(path, message)
+        return
     last_error: Exception | None = None
     for attempt in range(4):
         try:

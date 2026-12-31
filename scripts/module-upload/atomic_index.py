@@ -66,6 +66,17 @@ def mutate_live_index(pub: Any, message: str, mutate: Callable[[dict[str, Any]],
         index_bytes = (json.dumps(index, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         if len(index_bytes) > getattr(pub, "MAX_INDEX_BYTES", 2 * 1024 * 1024):
             raise pub.PublishError("模块索引超过 2MB 上限，无法写入")
+        put_via_git = getattr(pub, "put_file_via_git", None)
+        if callable(put_via_git):
+            try:
+                put_via_git("modules.json", index_bytes, message)
+                return
+            except (requests.RequestException, pub.PublishError) as exc:
+                last_error = exc
+                if attempt < 4:
+                    time.sleep(2 + attempt * 2)
+                    continue
+                raise
         payload = {
             "content": base64.b64encode(index_bytes).decode("ascii"),
             "message": message,

@@ -51,7 +51,7 @@ RETRYABLE_GITEE_STATUSES = frozenset({429, 500, 502, 503, 504})
 MAX_GITEE_ATTEMPTS = 4
 GITEE_WRITE_TIMEOUT = 300
 # Gitee contents API 写大文件很慢，超过该大小改走 Git 推送，避免单次写入超时。
-GIT_PUSH_THRESHOLD = 512 * 1024
+GIT_PUSH_THRESHOLD = 0
 GIT_PUSH_ATTEMPTS = 3
 GIT_PUSH_TIMEOUT = 180
 MAX_UPLOAD_BYTES = 80 * 1024 * 1024
@@ -3032,8 +3032,73 @@ def put_file_via_git(path: str, content: bytes, message: str) -> None:
     raise PublishError(f"经 Git 写入 {path} 失败：{last_error or '未知错误'}")
 
 
+def delete_file_via_git(path: str, message: str) -> None:
+    """经 Git 推送删除文件，避免 Gitee contents DELETE 接口排队超时。"""
+    try:
+        if get_file_sha(path) is None:
+            return
+    except (requests.RequestException, PublishError):
+        pass
+    if not GITEE_TOKEN:
+        raise PublishError("服务端未配置 GITEE_TOKEN，无法更新模块仓库")
+    git_url = f"https://oauth2:{quote(GITEE_TOKEN, safe='')}@gitee.com/{GITEE_REPO}.git"
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    last_error = ""
+    for attempt in range(GIT_PUSH_ATTEMPTS):
+        workdir = tempfile.mkdtemp(prefix="gitee-git-delete-")
+        try:
+            def run_git(args: list[str], *, use_dir: bool = True, timeout: int = GIT_PUSH_TIMEOUT) -> subprocess.CompletedProcess[str]:
+                command = ["git", "-C", workdir, *args] if use_dir else ["git", *args]
+                return subprocess.run(command, capture_output=True, text=True, timeout=timeout, env=env)
+
+            clone = run_git(
+                [
+                    "clone", "--quiet", "--filter=blob:none", "--no-checkout",
+                    "--depth", "1", "--single-branch", "--branch", GITEE_BRANCH, git_url, workdir,
+                ],
+                use_dir=False,
+            )
+            if clone.returncode != 0:
+                last_error = _sanitize_git_output(clone.stderr or clone.stdout)
+            else:
+                read_tree = run_git(["read-tree", "HEAD"])
+                if read_tree.returncode != 0:
+                    last_error = _sanitize_git_output(read_tree.stderr or read_tree.stdout)
+                    continue
+                remove = run_git(["update-index", "--force-remove", "--", path])
+                if remove.returncode != 0:
+                    last_error = _sanitize_git_output(remove.stderr or remove.stdout)
+                else:
+                    commit = run_git(
+                        [
+                            "-c", "user.name=chatnotify-bot",
+                            "-c", "user.email=chatnotify-bot@gitee.com",
+                            "commit", "--quiet", "-m", message,
+                        ]
+                    )
+                    if commit.returncode != 0:
+                        last_error = _sanitize_git_output(commit.stderr or commit.stdout)
+                        try:
+                            if get_file_sha(path) is None:
+                                return
+                        except (requests.RequestException, PublishError):
+                            pass
+                    else:
+                        push = run_git(["push", "--quiet", "origin", f"HEAD:{GITEE_BRANCH}"])
+                        if push.returncode == 0:
+                            return
+                        last_error = _sanitize_git_output(push.stderr or push.stdout)
+        except subprocess.TimeoutExpired:
+            last_error = f"Git 操作超时（{GIT_PUSH_TIMEOUT} 秒）"
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+        if attempt + 1 < GIT_PUSH_ATTEMPTS:
+            time.sleep(3 * (attempt + 1))
+    raise PublishError(f"经 Git 删除 {path} 失败：{last_error or '未知错误'}")
+
+
 def put_file(path: str, content: bytes, message: str) -> None:
-    """写入仓库文件；大文件走 Git 推送，小文件写入失败时按最新 sha 重试。"""
+    """写入仓库文件；默认经 Git 推送，小文件兜底才走 contents API 重试。"""
     if len(content) >= GIT_PUSH_THRESHOLD:
         put_file_via_git(path, content, message)
         return

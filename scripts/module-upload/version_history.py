@@ -54,11 +54,20 @@ def record_version(pub: Any, module_id: str, version: str, version_code: int, me
         items.sort(key=lambda item: int(item.get("versionCode") or 0) if isinstance(item, dict) else 0, reverse=True)
         history["schema"] = history.get("schema") or 1
         history["updatedAt"] = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+        history_bytes = (json.dumps(history, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        history_message = message or f"更新版本列表 {module_id} {version_text} ({version_code})"
+        put_via_git = getattr(pub, "put_file_via_git", None)
+        if callable(put_via_git):
+            try:
+                put_via_git("versions.json", history_bytes, history_message)
+                return
+            except (requests.RequestException, pub.PublishError) as exc:
+                last_error = exc
+                time.sleep(2 + attempt * 2)
+                continue
         payload = {
-            "content": base64.b64encode(
-                (json.dumps(history, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-            ).decode("ascii"),
-            "message": message or f"更新版本列表 {module_id} {version_text} ({version_code})",
+            "content": base64.b64encode(history_bytes).decode("ascii"),
+            "message": history_message,
             "branch": pub.GITEE_BRANCH,
         }
         if sha:
