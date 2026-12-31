@@ -1,6 +1,6 @@
-name: "修改模块信息（测试版 · iQOO 后置光效解锁）"
+name: "修改模块信息（正式版 · iQOO 后置光效解锁）"
 description: "修改 iQOO 后置光效解锁 的模块信息或替换模块包（仅管理员）"
-title: "[模块修改] beta:com-rearlight-unlock"
+title: "[模块修改] stable:com-rearlight-unlock"
 body:
   - type: markdown
     attributes:
@@ -13,7 +13,7 @@ body:
     attributes:
       label: "模块通道与编号"
       description: "请勿修改；格式为 stable:模块编号（正式版）或 beta:模块编号（测试版）"
-      value: "beta:com-rearlight-unlock"
+      value: "stable:com-rearlight-unlock"
     validations:
       required: true
   - type: input
