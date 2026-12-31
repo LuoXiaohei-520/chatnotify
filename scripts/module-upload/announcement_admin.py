@@ -45,7 +45,7 @@ MIN_TIME = 1_700_000_000_000
 MAX_TIME = 4_102_444_800_000
 TZ = timezone(timedelta(hours=8))
 FESTIVAL_HOUR = 0
-FESTIVAL_LOOKAHEAD_DAYS = 30
+FESTIVAL_LOOKAHEAD_DAYS = 366
 CALENDAR_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "announcement_festivals.json")
 MEMORIAL_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "announcement_memorials.json")
 CALENDAR_IMAGES_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "announcement_calendar_images.json")
