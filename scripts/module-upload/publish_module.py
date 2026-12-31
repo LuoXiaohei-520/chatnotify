@@ -50,6 +50,10 @@ UTILITY_TOOL_MODULE_IDS = frozenset({"com-vivo-superx-unlock"})
 RETRYABLE_GITEE_STATUSES = frozenset({429, 500, 502, 503, 504})
 MAX_GITEE_ATTEMPTS = 4
 GITEE_WRITE_TIMEOUT = 300
+# Gitee contents API 写大文件很慢，超过该大小改走 Git 推送，避免单次写入超时。
+GIT_PUSH_THRESHOLD = 512 * 1024
+GIT_PUSH_ATTEMPTS = 3
+GIT_PUSH_TIMEOUT = 180
 MAX_UPLOAD_BYTES = 80 * 1024 * 1024
 MAX_MODULE_BYTES = 16 * 1024 * 1024
 MAX_DEX_BYTES = 12 * 1024 * 1024
@@ -2951,8 +2955,81 @@ def publish_api_error(action: str, response: requests.Response) -> PublishError:
     )
 
 
+def _sanitize_git_output(text: str) -> str:
+    value = security_utils.redact_secrets(text or "")
+    if GITEE_TOKEN:
+        value = value.replace(GITEE_TOKEN, "***")
+    value = re.sub(r"https://[^@\s]+@gitee\.com/", "https://***@gitee.com/", value)
+    value = " ".join(value.split())
+    return value[-400:]
+
+
+def put_file_via_git(path: str, content: bytes, message: str) -> None:
+    """大文件走 Git 推送写入，避免 Gitee contents API 上传超时。"""
+    try:
+        if get_file_sha(path) == git_blob_sha(content):
+            return
+    except (requests.RequestException, PublishError):
+        pass
+    if not GITEE_TOKEN:
+        raise PublishError("服务端未配置 GITEE_TOKEN，无法发布到模块仓库")
+    git_url = f"https://oauth2:{quote(GITEE_TOKEN, safe='')}@gitee.com/{GITEE_REPO}.git"
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    last_error = ""
+    for attempt in range(GIT_PUSH_ATTEMPTS):
+        workdir = tempfile.mkdtemp(prefix="gitee-git-put-")
+        try:
+            def run_git(args: list[str], *, use_dir: bool = True, timeout: int = GIT_PUSH_TIMEOUT) -> subprocess.CompletedProcess[str]:
+                command = ["git", "-C", workdir, *args] if use_dir else ["git", *args]
+                return subprocess.run(command, capture_output=True, text=True, timeout=timeout, env=env)
+
+            clone = run_git(
+                ["clone", "--quiet", "--depth", "1", "--single-branch", "--branch", GITEE_BRANCH, git_url, workdir],
+                use_dir=False,
+            )
+            if clone.returncode != 0:
+                last_error = _sanitize_git_output(clone.stderr or clone.stdout)
+            else:
+                target = Path(workdir) / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(content)
+                add = run_git(["add", "--", path])
+                if add.returncode != 0:
+                    last_error = _sanitize_git_output(add.stderr or add.stdout)
+                else:
+                    commit = run_git(
+                        [
+                            "-c", "user.name=chatnotify-bot",
+                            "-c", "user.email=chatnotify-bot@gitee.com",
+                            "commit", "--quiet", "-m", message, "--", path,
+                        ]
+                    )
+                    if commit.returncode != 0:
+                        last_error = _sanitize_git_output(commit.stderr or commit.stdout)
+                        try:
+                            if get_file_sha(path) == git_blob_sha(content):
+                                return
+                        except (requests.RequestException, PublishError):
+                            pass
+                    else:
+                        push = run_git(["push", "--quiet", "origin", f"HEAD:{GITEE_BRANCH}"])
+                        if push.returncode == 0:
+                            return
+                        last_error = _sanitize_git_output(push.stderr or push.stdout)
+        except subprocess.TimeoutExpired:
+            last_error = f"Git 操作超时（{GIT_PUSH_TIMEOUT} 秒）"
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+        if attempt + 1 < GIT_PUSH_ATTEMPTS:
+            time.sleep(3 * (attempt + 1))
+    raise PublishError(f"经 Git 写入 {path} 失败：{last_error or '未知错误'}")
+
+
 def put_file(path: str, content: bytes, message: str) -> None:
-    """写入仓库文件；Gitee API 超时或 5xx 时按最新 sha 重试，并确认文件是否已落盘。"""
+    """写入仓库文件；大文件走 Git 推送，小文件写入失败时按最新 sha 重试。"""
+    if len(content) >= GIT_PUSH_THRESHOLD:
+        put_file_via_git(path, content, message)
+        return
     expected_blob = git_blob_sha(content)
     encoded = base64.b64encode(content).decode("ascii")
     last_error: Exception | None = None

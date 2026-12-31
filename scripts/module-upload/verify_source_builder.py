@@ -785,7 +785,7 @@ def check_cloud_hardening_round() -> None:
     publish_src = (upload / "publish_module.py").read_text(encoding="utf-8")
     assert "allow_non_dex" in promote_src and "is_utility_tool_module" in promote_src
     assert "is_utility_tool_module" in duplicate_src
-    for needle in ("MAX_GITEE_ATTEMPTS", "GITEE_WRITE_TIMEOUT", "git_blob_sha", "is_retryable_gitee_status"):
+    for needle in ("MAX_GITEE_ATTEMPTS", "GITEE_WRITE_TIMEOUT", "GIT_PUSH_THRESHOLD", "put_file_via_git", "git_blob_sha", "is_retryable_gitee_status"):
         assert needle in publish_src, f"publish_module.py 缺少 Gitee 写入重试标记：{needle}"
     for name in ("version_history.py", "atomic_index.py", "unlist_module.py"):
         src = (upload / name).read_text(encoding="utf-8")
@@ -798,7 +798,7 @@ def check_cloud_hardening_round() -> None:
     for text, label in ((agents, "AGENTS.md"), (copilot, ".github/copilot-instructions.md")):
         for needle in (
             "normalize_source_name", "256KB", "2MB", "check_cloud_hardening_round",
-            "SafeNet.validateUrl()", "纯按钮工具模块", "GITEE_WRITE_TIMEOUT", "allow_non_dex",
+            "SafeNet.validateUrl()", "纯按钮工具模块", "GITEE_WRITE_TIMEOUT", "GIT_PUSH_THRESHOLD", "put_file_via_git", "allow_non_dex",
         ):
             assert needle in text, f"{label} 缺少安全加固规则：{needle}"
     assert "对话通知匣子" in readme and "http://" not in readme and "https://" not in readme
