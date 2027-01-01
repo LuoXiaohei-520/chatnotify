@@ -1507,11 +1507,37 @@ import com.liquidglass.chatnotify.plugin.PluginHook;
 import de.robv.android.xposed.XC_MethodHook;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Executable;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Member;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
 
 public final class CompatRuntime {
     private static volatile PluginContext context;
+    private static final List<HookRegistration> REGISTRATIONS = new ArrayList<>();
+    private static final ThreadLocal<ActiveChain> ACTIVE_CHAIN = new ThreadLocal<>();
+
+    private static final class HookRegistration {
+        final Member member;
+        final XC_MethodHook callback;
+        volatile boolean active = true;
+
+        HookRegistration(Member member, XC_MethodHook callback) {
+            this.member = member;
+            this.callback = callback;
+        }
+    }
+
+    private static final class ActiveChain {
+        final Member member;
+        final PluginChain chain;
+
+        ActiveChain(Member member, PluginChain chain) {
+            this.member = member;
+            this.chain = chain;
+        }
+    }
 
     public static void install(PluginContext value) {
         context = value;
@@ -1528,7 +1554,7 @@ public final class CompatRuntime {
 
     public static void hook(Member member, XC_MethodHook callback) {
         final PluginContext value = context;
-        if (value == null || member == null) return;
+        if (value == null || member == null || callback == null) return;
         if (member instanceof Executable) {
             deoptimize(value, (Executable) member);
             if (member.getDeclaringClass() != null) {
@@ -1537,13 +1563,20 @@ public final class CompatRuntime {
                 }
             }
         }
+        final HookRegistration registration = new HookRegistration(member, callback);
+        synchronized (REGISTRATIONS) {
+            REGISTRATIONS.add(registration);
+        }
         PluginHook hook = new PluginHook() {
             @Override
             public Object intercept(PluginChain chain) throws Throwable {
+                if (!registration.active) return chain.proceed();
                 XC_MethodHook.MethodHookParam param = new XC_MethodHook.MethodHookParam();
                 param.thisObject = chain.getThisObject();
                 param.args = chain.getArgs().toArray();
                 param.method = member;
+                ActiveChain previous = ACTIVE_CHAIN.get();
+                ACTIVE_CHAIN.set(new ActiveChain(member, chain));
                 try {
                     callback.invokeBefore(param);
                     if (param.hasThrowable()) throw param.getThrowable();
@@ -1556,6 +1589,8 @@ public final class CompatRuntime {
                 } catch (Throwable error) {
                     param.setThrowable(error);
                     throw error;
+                } finally {
+                    if (previous == null) ACTIVE_CHAIN.remove(); else ACTIVE_CHAIN.set(previous);
                 }
             }
         };
@@ -1573,6 +1608,45 @@ public final class CompatRuntime {
         }
     }
 
+    public static void unhook(Member member, XC_MethodHook callback) {
+        if (member == null) return;
+        synchronized (REGISTRATIONS) {
+            for (HookRegistration registration : REGISTRATIONS) {
+                if (registration.active && registration.member.equals(member)
+                        && (callback == null || registration.callback == callback)) {
+                    registration.active = false;
+                }
+            }
+        }
+    }
+
+    public static Object invokeOriginal(Member member, Object thisObject, Object[] args) throws Throwable {
+        if (member == null) throw new NullPointerException("member is null");
+        ActiveChain active = ACTIVE_CHAIN.get();
+        if (active != null && active.member.equals(member)) {
+            return args == null ? active.chain.proceed() : active.chain.proceed(args);
+        }
+        if (member instanceof Method) {
+            Method method = (Method) member;
+            method.setAccessible(true);
+            try {
+                return method.invoke(thisObject, args == null ? new Object[0] : args);
+            } catch (InvocationTargetException error) {
+                throw error.getCause();
+            }
+        }
+        if (member instanceof Constructor) {
+            Constructor<?> constructor = (Constructor<?>) member;
+            constructor.setAccessible(true);
+            try {
+                return constructor.newInstance(args == null ? new Object[0] : args);
+            } catch (InvocationTargetException error) {
+                throw error.getCause();
+            }
+        }
+        throw new IllegalArgumentException("member must be a Method or Constructor");
+    }
+
     private static void deoptimize(PluginContext value, Executable method) {
         try {
             value.deoptimize(method);
@@ -1584,13 +1658,57 @@ public final class CompatRuntime {
 }
 '''
 
+XPOSED_CALLBACK_JAVA = r'''package de.robv.android.xposed.callbacks;
+
+public abstract class XCallback {
+    public static final int PRIORITY_DEFAULT = 50;
+    public static final int PRIORITY_HIGHEST = 10000;
+    public static final int PRIORITY_LOWEST = -10000;
+
+    public final int priority;
+
+    public XCallback() {
+        this(PRIORITY_DEFAULT);
+    }
+
+    public XCallback(int priority) {
+        this.priority = priority;
+    }
+
+    public static abstract class Param {
+        private final java.util.Map<String, Object> extras = new java.util.HashMap<>();
+        private android.os.Bundle bundle;
+
+        public synchronized android.os.Bundle getExtra() {
+            if (bundle == null) bundle = new android.os.Bundle();
+            return bundle;
+        }
+
+        public synchronized Object getObjectExtra(String key) {
+            return extras.get(key);
+        }
+
+        public synchronized void setObjectExtra(String key, Object value) {
+            if (value == null) extras.remove(key); else extras.put(key, value);
+        }
+    }
+}
+'''
+
 XPOSED_HOOK_JAVA = r'''package de.robv.android.xposed;
 
+import de.robv.android.xposed.callbacks.XCallback;
 import java.lang.reflect.Member;
-import java.util.HashMap;
-import java.util.Map;
 
-public abstract class XC_MethodHook {
+public abstract class XC_MethodHook extends XCallback {
+    public XC_MethodHook() {
+        super();
+    }
+
+    public XC_MethodHook(int priority) {
+        super(priority);
+    }
+
     protected void beforeHookedMethod(MethodHookParam param) throws Throwable {}
     protected void afterHookedMethod(MethodHookParam param) throws Throwable {}
 
@@ -1613,17 +1731,16 @@ public abstract class XC_MethodHook {
 
         public Member getHookedMethod() { return member; }
         public XC_MethodHook getCallback() { return callback; }
-        public void unhook() {}
+        public void unhook() { com.chatnotify.compat.CompatRuntime.unhook(member, callback); }
     }
 
-    public static final class MethodHookParam {
+    public static final class MethodHookParam extends XCallback.Param {
         public Object thisObject;
         public Object[] args;
         public Member method;
         private Object result;
         private Throwable throwable;
         private boolean returnEarly;
-        private final Map<String, Object> extras = new HashMap<>();
 
         public Object getResult() { return result; }
         public void setResult(Object value) { result = value; returnEarly = true; }
@@ -1631,10 +1748,10 @@ public abstract class XC_MethodHook {
         public void setThrowable(Throwable value) { throwable = value; }
         public boolean hasThrowable() { return throwable != null; }
         public boolean isReturnEarly() { return returnEarly; }
-        public void setObjectExtra(String key, Object value) {
-            if (value == null) extras.remove(key); else extras.put(key, value);
+        public Object getResultOrThrowable() throws Throwable {
+            if (throwable != null) throw throwable;
+            return result;
         }
-        public Object getObjectExtra(String key) { return extras.get(key); }
     }
 }
 '''
@@ -1642,6 +1759,21 @@ public abstract class XC_MethodHook {
 XPOSED_REPLACEMENT_JAVA = r'''package de.robv.android.xposed;
 
 public abstract class XC_MethodReplacement extends XC_MethodHook {
+    public static final XC_MethodReplacement DO_NOTHING = new XC_MethodReplacement(PRIORITY_HIGHEST) {
+        @Override
+        protected Object replaceHookedMethod(MethodHookParam param) throws Throwable {
+            return null;
+        }
+    };
+
+    public XC_MethodReplacement() {
+        super();
+    }
+
+    public XC_MethodReplacement(int priority) {
+        super(priority);
+    }
+
     protected abstract Object replaceHookedMethod(MethodHookParam param) throws Throwable;
 
     @Override
@@ -1650,7 +1782,25 @@ public abstract class XC_MethodReplacement extends XC_MethodHook {
     }
 
     @Override
-    protected final void afterHookedMethod(MethodHookParam param) {}
+    protected final void afterHookedMethod(MethodHookParam param) throws Throwable {}
+
+    public static XC_MethodReplacement returnConstant(final Object value) {
+        return new XC_MethodReplacement() {
+            @Override
+            protected Object replaceHookedMethod(MethodHookParam param) throws Throwable {
+                return value;
+            }
+        };
+    }
+
+    public static XC_MethodReplacement returnConstant(int priority, final Object value) {
+        return new XC_MethodReplacement(priority) {
+            @Override
+            protected Object replaceHookedMethod(MethodHookParam param) throws Throwable {
+                return value;
+            }
+        };
+    }
 }
 '''
 
@@ -1689,6 +1839,12 @@ import java.util.Set;
 
 public final class XposedBridge {
     private static final String TAG = "ChatNotifyXposedCompat";
+    public static final ClassLoader BOOTCLASSLOADER = ClassLoader.getSystemClassLoader();
+    public static int XPOSED_BRIDGE_VERSION = 82;
+
+    public static int getXposedVersion() {
+        return XPOSED_BRIDGE_VERSION;
+    }
 
     public static void log(String text) {
         Log.i(TAG, text == null ? "null" : text);
@@ -1704,6 +1860,24 @@ public final class XposedBridge {
         if (callback == null) throw new NullPointerException("callback is null");
         CompatRuntime.hook(member, callback);
         return new XC_MethodHook.Unhook(member, callback);
+    }
+
+    public static void unhookMethod(Member member, XC_MethodHook callback) {
+        CompatRuntime.unhook(member, callback);
+    }
+
+    public static Object invokeOriginalMethod(Member member, Object thisObject, Object[] args)
+            throws NullPointerException, IllegalAccessException, IllegalArgumentException,
+            java.lang.reflect.InvocationTargetException {
+        try {
+            return CompatRuntime.invokeOriginal(member, thisObject, args);
+        } catch (NullPointerException | IllegalAccessException | IllegalArgumentException error) {
+            throw error;
+        } catch (java.lang.reflect.InvocationTargetException error) {
+            throw error;
+        } catch (Throwable error) {
+            throw new java.lang.reflect.InvocationTargetException(error);
+        }
     }
 
     public static Set<XC_MethodHook.Unhook> hookAllMethods(
@@ -1735,18 +1909,32 @@ public final class XposedBridge {
 
 XPOSED_HELPERS_JAVA = r'''package de.robv.android.xposed;
 
+import android.content.res.Resources;
 import com.chatnotify.compat.CompatRuntime;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.WeakHashMap;
 
 public final class XposedHelpers {
+    private static final Map<Object, Map<String, Object>> ADDITIONAL_INSTANCE =
+            Collections.synchronizedMap(new WeakHashMap<Object, Map<String, Object>>());
+    private static final Map<Object, Map<String, Object>> ADDITIONAL_STATIC =
+            Collections.synchronizedMap(new WeakHashMap<Object, Map<String, Object>>());
+    private static final Map<String, Integer> METHOD_DEPTH = new HashMap<>();
+
     public static Class<?> findClass(String className, ClassLoader loader) {
         ClassLoader candidate = loader;
         while (candidate != null) {
@@ -2090,7 +2278,7 @@ public final class XposedHelpers {
         return null;
     }
 
-    private static Method findMethodBestMatch(
+    public static Method findMethodBestMatch(
             Class<?> clazz, String name, Class<?>[] types, Object[] args) {
         Method best = null;
         int bestScore = Integer.MAX_VALUE;
@@ -2202,6 +2390,295 @@ public final class XposedHelpers {
         return types;
     }
 
+    public static Field findFirstFieldByExactType(Class<?> clazz, Class<?> type) {
+        Class<?> current = clazz;
+        while (current != null) {
+            for (Field field : current.getDeclaredFields()) {
+                if (field.getType() == type) {
+                    field.setAccessible(true);
+                    return field;
+                }
+            }
+            current = current.getSuperclass();
+        }
+        throw new NoSuchFieldError("No field of type " + type + " in " + clazz);
+    }
+
+    public static XC_MethodHook.Unhook findAndHookConstructor(
+            String className, ClassLoader loader, Object... parameterTypesAndCallback) {
+        return findAndHookConstructor(findClass(className, loader), parameterTypesAndCallback);
+    }
+
+    public static Constructor<?> findConstructorExact(Class<?> clazz, Object... parameterTypes) {
+        return findConstructor(clazz, classTypes(parameterTypes));
+    }
+
+    public static Constructor<?> findConstructorExact(Class<?> clazz, Class<?>... parameterTypes) {
+        return findConstructor(clazz, parameterTypes == null ? new Class<?>[0] : parameterTypes);
+    }
+
+    public static Constructor<?> findConstructorExactIfExists(Class<?> clazz, Object... parameterTypes) {
+        try {
+            return findConstructorExact(clazz, parameterTypes);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    public static Constructor<?> findConstructorExact(
+            String className, ClassLoader classLoader, Object... parameterTypes) {
+        return findConstructor(findClass(className, classLoader), classTypes(parameterTypes));
+    }
+
+    public static Constructor<?> findConstructorExactIfExists(
+            String className, ClassLoader classLoader, Object... parameterTypes) {
+        try {
+            return findConstructorExact(className, classLoader, parameterTypes);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    public static Constructor<?> findConstructorBestMatch(Class<?> clazz, Class<?>... parameterTypes) {
+        Class<?>[] types = parameterTypes == null ? new Class<?>[0] : parameterTypes;
+        return findConstructorBestMatch(clazz, types, new Object[types.length]);
+    }
+
+    public static Constructor<?> findConstructorBestMatch(Class<?> clazz, Object... args) {
+        return findConstructorBestMatch(clazz, getParameterTypes(args), args);
+    }
+
+    public static Constructor<?> findConstructorBestMatch(
+            Class<?> clazz, Class<?>[] parameterTypes, Object[] args) {
+        Constructor<?> best = null;
+        int bestScore = Integer.MAX_VALUE;
+        for (Constructor<?> constructor : clazz.getDeclaredConstructors()) {
+            Class<?>[] parameters = constructor.getParameterTypes();
+            if (parameters.length != args.length) continue;
+            int score = matchScore(parameters, parameterTypes, args);
+            if (score >= 0 && score < bestScore) {
+                constructor.setAccessible(true);
+                best = constructor;
+                bestScore = score;
+            }
+        }
+        if (best == null) throw new NoSuchMethodError(clazz.getName() + ".<init>");
+        return best;
+    }
+
+    private static Constructor<?> findConstructor(Class<?> clazz, Class<?>[] types) {
+        try {
+            Constructor<?> constructor = clazz.getDeclaredConstructor(types);
+            constructor.setAccessible(true);
+            return constructor;
+        } catch (NoSuchMethodException error) {
+            throw new NoSuchMethodError(clazz.getName() + ".<init>");
+        }
+    }
+
+    public static Method[] findMethodsByExactParameters(
+            Class<?> clazz, Class<?> returnType, Class<?>... parameterTypes) {
+        Class<?>[] types = parameterTypes == null ? new Class<?>[0] : parameterTypes;
+        List<Method> result = new ArrayList<>();
+        for (Method method : clazz.getDeclaredMethods()) {
+            if (returnType != null && method.getReturnType() != returnType) continue;
+            if (!Arrays.equals(method.getParameterTypes(), types)) continue;
+            method.setAccessible(true);
+            result.add(method);
+        }
+        return result.toArray(new Method[0]);
+    }
+
+    public static Method findMethodBestMatch(
+            Class<?> clazz, String methodName, Class<?>... parameterTypes) {
+        Class<?>[] types = parameterTypes == null ? new Class<?>[0] : parameterTypes;
+        return findMethodBestMatch(clazz, methodName, types, new Object[types.length]);
+    }
+
+    public static Method findMethodBestMatch(
+            Class<?> clazz, String methodName, Object... args) {
+        return findMethodBestMatch(clazz, methodName, getParameterTypes(args), args);
+    }
+
+    public static Class<?>[] getClassesAsArray(Class<?>... classes) {
+        return classes == null ? new Class<?>[0] : classes;
+    }
+
+    public static Object getSurroundingThis(Object obj) {
+        return getObjectField(obj, "this$0");
+    }
+
+    public static void setSurroundingThis(Object obj, Object surroundingThis) {
+        if (obj == null) throw new NullPointerException("object is null");
+        try {
+            findField(obj.getClass(), "this$0").set(obj, surroundingThis);
+        } catch (IllegalAccessException error) {
+            XposedHelpers.<RuntimeException>rethrow(error);
+        }
+    }
+
+    public static byte getStaticByteField(Class<?> clazz, String fieldName) {
+        return ((Number) getStaticObjectField(clazz, fieldName)).byteValue();
+    }
+
+    public static void setStaticByteField(Class<?> clazz, String fieldName, byte value) {
+        setStaticObjectField(clazz, fieldName, Byte.valueOf(value));
+    }
+
+    public static char getStaticCharField(Class<?> clazz, String fieldName) {
+        return ((Character) getStaticObjectField(clazz, fieldName)).charValue();
+    }
+
+    public static void setStaticCharField(Class<?> clazz, String fieldName, char value) {
+        setStaticObjectField(clazz, fieldName, Character.valueOf(value));
+    }
+
+    public static short getStaticShortField(Class<?> clazz, String fieldName) {
+        return ((Number) getStaticObjectField(clazz, fieldName)).shortValue();
+    }
+
+    public static void setStaticShortField(Class<?> clazz, String fieldName, short value) {
+        setStaticObjectField(clazz, fieldName, Short.valueOf(value));
+    }
+
+    public static long getStaticLongField(Class<?> clazz, String fieldName) {
+        return ((Number) getStaticObjectField(clazz, fieldName)).longValue();
+    }
+
+    public static void setStaticLongField(Class<?> clazz, String fieldName, long value) {
+        setStaticObjectField(clazz, fieldName, Long.valueOf(value));
+    }
+
+    public static float getStaticFloatField(Class<?> clazz, String fieldName) {
+        return ((Number) getStaticObjectField(clazz, fieldName)).floatValue();
+    }
+
+    public static void setStaticFloatField(Class<?> clazz, String fieldName, float value) {
+        setStaticObjectField(clazz, fieldName, Float.valueOf(value));
+    }
+
+    public static double getStaticDoubleField(Class<?> clazz, String fieldName) {
+        return ((Number) getStaticObjectField(clazz, fieldName)).doubleValue();
+    }
+
+    public static void setStaticDoubleField(Class<?> clazz, String fieldName, double value) {
+        setStaticObjectField(clazz, fieldName, Double.valueOf(value));
+    }
+
+    public static Object setAdditionalInstanceField(Object obj, String key, Object value) {
+        if (obj == null) throw new NullPointerException("object is null");
+        if (key == null) throw new NullPointerException("key is null");
+        synchronized (ADDITIONAL_INSTANCE) {
+            Map<String, Object> map = ADDITIONAL_INSTANCE.get(obj);
+            if (map == null) {
+                map = new HashMap<>();
+                ADDITIONAL_INSTANCE.put(obj, map);
+            }
+            if (value == null) {
+                Object old = map.remove(key);
+                if (map.isEmpty()) ADDITIONAL_INSTANCE.remove(obj);
+                return old;
+            }
+            return map.put(key, value);
+        }
+    }
+
+    public static Object getAdditionalInstanceField(Object obj, String key) {
+        if (obj == null) throw new NullPointerException("object is null");
+        if (key == null) throw new NullPointerException("key is null");
+        synchronized (ADDITIONAL_INSTANCE) {
+            Map<String, Object> map = ADDITIONAL_INSTANCE.get(obj);
+            return map == null ? null : map.get(key);
+        }
+    }
+
+    public static Object removeAdditionalInstanceField(Object obj, String key) {
+        if (obj == null) throw new NullPointerException("object is null");
+        if (key == null) throw new NullPointerException("key is null");
+        synchronized (ADDITIONAL_INSTANCE) {
+            Map<String, Object> map = ADDITIONAL_INSTANCE.get(obj);
+            if (map == null) return null;
+            Object old = map.remove(key);
+            if (map.isEmpty()) ADDITIONAL_INSTANCE.remove(obj);
+            return old;
+        }
+    }
+
+    private static Object staticKey(Object obj) {
+        if (obj == null) throw new NullPointerException("object is null");
+        return obj instanceof Class ? obj : obj.getClass();
+    }
+
+    public static Object setAdditionalStaticField(Object obj, String key, Object value) {
+        return setAdditionalInstanceField(staticKey(obj), "static:" + key, value);
+    }
+
+    public static Object getAdditionalStaticField(Object obj, String key) {
+        return getAdditionalInstanceField(staticKey(obj), "static:" + key);
+    }
+
+    public static Object removeAdditionalStaticField(Object obj, String key) {
+        return removeAdditionalInstanceField(staticKey(obj), "static:" + key);
+    }
+
+    public static byte[] assetAsByteArray(Resources resources, String fileName) throws IOException {
+        if (resources == null) throw new NullPointerException("resources is null");
+        InputStream input = resources.getAssets().open(fileName);
+        try {
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                output.write(buffer, 0, count);
+            }
+            return output.toByteArray();
+        } finally {
+            try {
+                input.close();
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
+    public static String getMD5Sum(String str) throws IOException {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("MD5");
+            byte[] bytes = digest.digest(str == null ? new byte[0] : str.getBytes("UTF-8"));
+            StringBuilder builder = new StringBuilder(bytes.length * 2);
+            for (byte value : bytes) {
+                builder.append(String.format("%02x", value & 0xff));
+            }
+            return builder.toString();
+        } catch (java.security.NoSuchAlgorithmException error) {
+            throw new IOException(error);
+        }
+    }
+
+    public static int incrementMethodDepth(String method) {
+        synchronized (METHOD_DEPTH) {
+            Integer current = METHOD_DEPTH.get(method);
+            int next = (current == null ? 0 : current) + 1;
+            METHOD_DEPTH.put(method, next);
+            return next;
+        }
+    }
+
+    public static int decrementMethodDepth(String method) {
+        synchronized (METHOD_DEPTH) {
+            Integer current = METHOD_DEPTH.get(method);
+            int next = current == null ? 0 : current - 1;
+            if (next <= 0) METHOD_DEPTH.remove(method); else METHOD_DEPTH.put(method, next);
+            return Math.max(next, 0);
+        }
+    }
+
+    public static int getMethodDepth(String method) {
+        synchronized (METHOD_DEPTH) {
+            Integer current = METHOD_DEPTH.get(method);
+            return current == null ? 0 : current;
+        }
+    }
+
     private XposedHelpers() {}
 }
 '''
@@ -2268,6 +2745,7 @@ def compat_source_files(xposed_entry: str) -> dict[str, str]:
     return {
         "com/chatnotify/compat/CompatRuntime.java": COMPAT_RUNTIME_JAVA,
         "com/chatnotify/compat/XposedPluginAdapter.java": XPOSED_ADAPTER_JAVA.replace("__HOOK_CLASS__", xposed_entry),
+        "de/robv/android/xposed/callbacks/XCallback.java": XPOSED_CALLBACK_JAVA,
         "de/robv/android/xposed/XC_MethodHook.java": XPOSED_HOOK_JAVA,
         "de/robv/android/xposed/XC_MethodReplacement.java": XPOSED_REPLACEMENT_JAVA,
         "de/robv/android/xposed/IXposedHookLoadPackage.java": XPOSED_ENTRY_JAVA,

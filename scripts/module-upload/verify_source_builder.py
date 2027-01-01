@@ -105,6 +105,70 @@ class DemoActivity : ComponentActivity()
     assert "throw new RuntimeException(error);" in pm.XPOSED_ADAPTER_JAVA, "模块入口加载失败必须抛回宿主以触发系统框架类加载器重试"
 
 
+def check_xposed_replacement_api() -> None:
+    """源码构建器必须兼容常用 Xposed 标准 API，避免上传后才在编译阶段报错。"""
+    assert "public static XC_MethodReplacement returnConstant(final Object value)" in pm.XPOSED_REPLACEMENT_JAVA
+    assert "returnConstant(int priority, final Object value)" in pm.XPOSED_REPLACEMENT_JAVA
+    assert "public static final XC_MethodReplacement DO_NOTHING" in pm.XPOSED_REPLACEMENT_JAVA
+    assert "getResultOrThrowable" in pm.XPOSED_HOOK_JAVA
+    assert "public static void unhookMethod(" in pm.XPOSED_BRIDGE_JAVA
+    assert "public static Object invokeOriginalMethod(" in pm.XPOSED_BRIDGE_JAVA
+    assert "de/robv/android/xposed/callbacks/XCallback.java" in pm.compat_source_files("com.example.Hook")
+    root = Path(__file__).resolve().parents[2]
+    for rel in ("AGENTS.md", ".github/copilot-instructions.md"):
+        text = (root / rel).read_text(encoding="utf-8")
+        assert "returnConstant" in text and "check_xposed_replacement_api" in text, f"{rel} 缺少 Xposed 兼容回归规则"
+    files = {
+        "Demo/app/src/main/AndroidManifest.xml": manifest(),
+        "Demo/app/build.gradle.kts": '''android {
+    namespace = "com.example.widgetlimit"
+    defaultConfig {
+        versionCode = 2
+        versionName = "1.0.1"
+    }
+}
+''',
+        "Demo/app/src/main/assets/xposed_init": "com.example.widgetlimit.WidgetLimitHook\n",
+        "Demo/app/src/main/java/com/example/widgetlimit/WidgetLimitHook.kt": '''package com.example.widgetlimit
+
+import de.robv.android.xposed.IXposedHookLoadPackage
+import de.robv.android.xposed.XC_MethodHook
+import de.robv.android.xposed.XC_MethodReplacement
+import de.robv.android.xposed.XposedBridge
+import de.robv.android.xposed.XposedHelpers
+import de.robv.android.xposed.callbacks.XC_LoadPackage
+
+class WidgetLimitHook : IXposedHookLoadPackage {
+    override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
+        val loader = lpparam.classLoader ?: return
+        val model = XposedHelpers.findClass("android.app.Activity", loader)
+        val method = model.declaredMethods.firstOrNull() ?: return
+        XposedBridge.hookMethod(method, XC_MethodReplacement.returnConstant(true))
+        XposedBridge.hookMethod(method, XC_MethodReplacement.returnConstant(10, 100000))
+        XposedBridge.hookMethod(method, XC_MethodReplacement.DO_NOTHING)
+        val hook = object : XC_MethodHook(0) {
+            override fun afterHookedMethod(param: MethodHookParam) {
+                val result = param.getResultOrThrowable()
+                param.setObjectExtra("result", result)
+            }
+        }
+        val unhook = XposedBridge.hookMethod(method, hook)
+        XposedBridge.invokeOriginalMethod(method, null, arrayOf<Any?>())
+        unhook.unhook()
+        XposedBridge.unhookMethod(method, hook)
+        if (XposedBridge.getXposedVersion() > 0) return
+    }
+}
+''',
+        **RESOURCES,
+    }
+    meta, dex = pm.build_source_package(make_zip(files))
+    assert meta["id"] == "com-example-widgetlimit", meta
+    assert meta["version"] == "1.0.1" and meta["versionCode"] == 2, meta
+    assert pm.dex_has_class(dex, "de.robv.android.xposed.XC_MethodReplacement")
+    assert b"returnConstant" in dex
+
+
 def check_native_kotlin() -> None:
     files = {
         "app/src/main/AndroidManifest.xml": manifest('package="com.example.kotbase"'),
@@ -895,6 +959,7 @@ def check_cloud_hardening_round() -> None:
 
 if __name__ == "__main__":
     check_xposed_kotlin()
+    check_xposed_replacement_api()
     check_native_kotlin()
     check_java_xposed()
     check_compile_only_stub_excluded()
