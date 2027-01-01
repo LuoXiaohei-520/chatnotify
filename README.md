@@ -36,3 +36,8 @@
 ### 安全扫描与元数据规则
 
 扩展模块会全量扫描 DEX 字符串（不截断前 30 万条，畸形或超限由 `SecurityScanError` 失败关闭），并严格校验 `settings` 与 `hotToggle`/`hotOff` 元数据，禁止模块覆盖宿主保留键 `host_enabled`；新增热切换模块需要管理员确认。宿主只加载已启用模块，实时活动查询失败时不再凭清单权限写入白名单，模块广播 `MODULE_EVENT` 通过签名权限保护并重新读取宿主设置。云端源码压缩包读取统一走 `ZipReadBudget` 限制单项与累计解压量，超限直接拒绝。
+
+### APK 更新规则
+
+上传的 APK 没有 `assets/module.json` 时（云端内部标记 `_idDerived`），会按 Issue 标题的 `[模块更新] 模块编号` 绑定已有模块，并继承原模块的设置项、热切换（`hotToggle`/`hotOff`）、作用域说明等元数据；版本名提升但 `versionCode` 没变时会自动接续线上最大 `versionCode`。显式模块包编号不一致仍会被拒绝。详见 `AGENTS.md` 第 31 条。
+

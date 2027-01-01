@@ -184,3 +184,11 @@
 - 根因：`sync_review_index.dex_strings` 与宿主 `ModuleSecurityScanner.dexStrings` 只扫描前 30 万条字符串，可被大量合法填充绕过；畸形 DEX 长字符串会拖死扫描；`collect_scan_text` 对超 4MB 条目静默跳过；云端 `validate_meta` 未校验 `settings/hotToggle/hotOff`，`host_enabled` 可被覆盖；宿主加载已停用 `hotToggle` 模块并因 `hotOff` 非空继续放行 Hook；实时活动查询失败时凭清单权限自动写白名单；WidgetLimit 导出广播信任 extras；源码 zip 直接 `archive.read` 无解压预算。
 - 修复：云端与宿主 DEX 解析改为全量扫描并设置字符串数/单字符串/展开字符上限，异常和超限一律失败关闭；扫描函数捕获 `SecurityScanError` 转为驳回；`duplicate_detector` 复用解析器；`validate_meta` 增加 settings 项校验、保留键禁止、`hotToggle` 布尔与 `hotOff` 白名单校验，并增加 `enforce_hot_toggle_policy`；宿主强制 `host_enabled` 权威且过滤保留键，`loadPlugins` 仅加载启用模块、`hookDisabled` 未启用即跳过，保留现有热切换；实时活动仅放行已入白名单应用；WidgetLimit `MODULE_EVENT` 接收器使用宿主签名权限且忽略 extras 重读 `CompatRuntime.settings()`，独立开关使用模块签名权限；云端新增 `ZipReadBudget` 覆盖源码包所有读取路径。
 - 回归门禁：`verify_source_builder.py` 的 `check_security_fixes_round` 必须覆盖 30 万条后恶意字符串命中、畸形 DEX 失败关闭、超大扫描条目拒绝、非法元数据拒绝、普通用户新增 hotToggle 拒绝、源码 zip 单项/累计超限拒绝；改动扫描、元数据、解压或宿主对应逻辑后必须完整跑校验并发布新测试版回读。
+
+## GameBlur 1.7 原始 APK 更新被驳回且元数据丢失风险
+
+- 现象：Issue #64 上传 `GameBlur_1.7.zip`（实为 `local.gamecube.sidebar.tint` 的旧版 Xposed APK）时，被查重以「上传的模块包编号 `local-gamecube-sidebar-tint` 与要更新的模块 `gameblur` 不一致」驳回；该包 versionCode=17 与线上 1.6 相同，且没有 `assets/module.json`，即使编号通过也会丢 `settings`、`hotToggle/hotOff` 并再次被版本校验拦住。
+- 根因：`apk_to_package` 在 APK 没有 `assets/module.json` 时只能用 Android 包名推导模块编号；`apply_existing_update_metadata` 只在候选编号已等于标题目标时才继承展示元数据，既不继承完整设置元数据，也不处理版本名已升但 versionCode 未升；旧模块 `module.json` 的 `hotOff` 仍含已废弃保留键 `host_enabled`，会被新安全校验拒绝。
+- 修复：新增 `_idDerived`、`_apkWithoutModuleJson`、`_sourceWithoutModuleJson` 内部标记；`apply_existing_update_metadata` 对推导编号按标题绑定目标（显式编号不一致仍拒绝），从线上模块包继承完整元数据并合并 `scope`，过滤 `hotOff` 的 `host_enabled`，版本名变化但 versionCode 未递增时自动设为线上最大 versionCode+1（同名版本仍拒绝）。GameBlur 1.7 适配源码同步修复 `isAlternateDock`（先按资源名识别 `edv_edge_dock`）并更新 `module.json`（version=1.7、versionCode=18、hotOff 删除 host_enabled）发布测试版。
+- 回归门禁：`verify_source_builder.py` 的 `check_derived_apk_update_metadata` 校验编号绑定、设置/热切换继承、scope 合并、versionCode 自动递增、显式编号不一致拒绝与同名版本不抬号；发布前跑完整 verify，发布后回读线上 `modules.json` 与 `gameblur.zip` 确认 version=1.7/versionCode=18/hotToggle=true/settings 3 项/hotOff 3 项。
+

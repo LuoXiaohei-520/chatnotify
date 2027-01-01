@@ -216,3 +216,10 @@
 - 扩展模块导出广播：宿主 `MODULE_EVENT` 只能发给受签名权限保护的接收器，接收方必须忽略 extras 里的 `enabled/settings`，重新通过 `CompatRuntime.settings()` 读取宿主权威设置；独立模式 `ACTION_SET_BEAUTIFY` 只能由同签名权限控制，宿主模式下忽略本地开关广播。
 - 云端源码 zip 读取统一走 `ZipReadBudget`：单文件 8MB、累计解压 64MB、条目数 5000 上限，覆盖 `build_source_package` 全部 `.java/.kt`、`read_resource_values`、`read_gradle_module_metadata`、`read_source_metadata` 的 manifest / scope.list / xposed_init / module.json 读取，超限或异常直接拒绝；禁止直接 `archive.read` 后只靠声明 `file_size` 判断。
 - 回归门禁：`verify_source_builder.py` 的 `check_security_fixes_round` 必须覆盖第 30 万条之后 DEX 字符串仍被扫描、畸形/超长 DEX 失败关闭、超大扫描条目失败关闭、非法 `settings/hotOff/hotToggle` 拒绝、普通账号新增热切换被拒、源码 zip 单项/累计超限拒绝，并断言本规则同步写入 `AGENTS.md`、`.github/copilot-instructions.md`、`README.md`。发布后回读线上 `modules.json` 与模块包确认旧模块兼容。
+
+## 31. 无 module.json 的 APK 更新/源码更新必须绑定标题目标并继承原模块元数据
+
+- 已发生事故：Issue #64 上传 `GameBlur_1.7.zip`（实际是旧版 Xposed APK，没有 `assets/module.json`），云端按包名推导编号 `local-gamecube-sidebar-tint`，与标题目标 `gameblur` 不一致被查重驳回；同时包内 versionCode=17 与线上 1.6 相同，即使编号匹配也会因版本未递增失败，且会丢失原模块的 `settings` 与 `hotToggle/hotOff`。
+- 修复规则：`apk_to_package` 与 `build_source_package` 必须为推导编号打 `_idDerived` 标记、为无 `module.json` 的更新打 `_apkWithoutModuleJson`/`_sourceWithoutModuleJson` 标记；`apply_existing_update_metadata` 在 `[模块更新]` 标题存在线上模块且候选编号是推导值时，必须绑定标题目标编号；显式 `module.json` 编号不一致仍必须拒绝。无 `module.json` 的更新必须从线上模块包 `module.json` 继承 `settings/scopeNames/preview/hotToggle/pages/minHost/permissions/applyHint`，合并 `scope`，并按当前安全规则清理 `hotOff`（只保留已声明 setting key，禁止旧包 `host_enabled` 保留键）；版本名已变化但版本号不高于线上最大 versionCode 时必须自动接续为 `线上最大 versionCode + 1`，同名版本重复上传仍必须拒绝。
+- 回归门禁：`verify_source_builder.py` 的 `check_derived_apk_update_metadata` 必须断言 `_idDerived`/`_apkWithoutModuleJson`/`_sourceWithoutModuleJson`/`inherit_derived_update_metadata`/`advance_derived_update_version_code` 存在，并验证 `gameblur` 1.7 原始 APK 场景能绑定 `gameblur`、versionCode 从 17 自动变 18、继承 3 个设置与 3 个 hotOff（去掉 host_enabled）、合并 3 个作用域，而显式编号不一致与同名版本不会被改编号或抬版本。云端改后必须跑完整 verify 并推送 GitHub；发布 GameBlur 1.7 后回读线上索引确认 version=1.7/versionCode=18、hotToggle=true、3 个 settings 与 hotOff 完整。
+

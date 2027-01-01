@@ -1207,6 +1207,106 @@ def check_security_fixes_round() -> None:
     assert "失败关闭" in agents and "失败关闭" in copilot
 
 
+
+def check_derived_apk_update_metadata() -> None:
+    """无 assets/module.json 的 APK/源码更新：绑定标题目标编号、继承设置与热切换、自动续版本号。"""
+    root = Path(__file__).resolve().parents[2]
+    upload = root / "scripts/module-upload"
+    publish_src = (upload / "publish_module.py").read_text(encoding="utf-8")
+    for needle in (
+        "_idDerived", "_apkWithoutModuleJson", "_sourceWithoutModuleJson",
+        "inherit_derived_update_metadata", "advance_derived_update_version_code",
+        "load_existing_module_meta",
+    ):
+        assert needle in publish_src, f"publish_module.py 缺少 APK 更新适配标记：{needle}"
+
+    existing_entry = {
+        "id": "gameblur", "name": "GameBlur", "summary": "旧简介", "description": "旧说明",
+        "author": "Nya 重庆", "authorLinks": [], "systems": ["OriginOS 7"],
+        "devices": ["旧机型"], "scopeVersions": ["旧版本"], "version": "1.6", "versionCode": 17,
+        "entry": "local.gamecube.sidebar.tint.SidebarTint",
+    }
+    existing_full = {
+        "id": "gameblur", "name": "GameBlur", "version": "1.6", "versionCode": 17,
+        "entry": "local.gamecube.sidebar.tint.SidebarTint",
+        "scope": ["com.vivo.gamecube", "com.vivo.sdkplugin", "com.bbk.launcher2"],
+        "scopeNames": {"com.vivo.gamecube": "游戏魔盒", "com.vivo.sdkplugin": "vivo服务安全插件", "com.bbk.launcher2": "系统桌面"},
+        "preview": "https://gitee.com/LuoXiaohei520/chatnotify-modules/raw/master/images/gameblur-hero.png",
+        "minHost": 335,
+        "settings": [
+            {"key": "advanced_material", "type": "switch", "title": "高级材质", "default": True},
+            {"key": "kpl_theme", "type": "switch", "title": "补齐 KPL 十周年边框", "default": False},
+            {"key": "desktop_gesture", "type": "switch", "title": "桌面双指启动游戏空间", "default": False},
+        ],
+        "hotToggle": True,
+        "hotOff": {"advanced_material": False, "kpl_theme": False, "host_enabled": False, "desktop_gesture": False},
+    }
+    old_read = pm.read_repo_modules
+    old_load = pm.load_existing_module_meta
+    old_cache = dict(pm._EXISTING_MODULE_META_CACHE)
+    try:
+        pm._EXISTING_MODULE_META_CACHE.clear()
+        pm.read_repo_modules = lambda repo, branch="master": [] if "beta" in repo else [existing_entry]
+        pm.load_existing_module_meta = lambda repo, module_id, entry: dict(existing_full)
+        raw_meta = {
+            "id": "local-gamecube-sidebar-tint", "name": "GameBlur", "summary": "旧简介",
+            "description": "旧说明", "author": "", "authorLinks": [], "systems": [], "devices": [],
+            "scopeVersions": [], "scope": ["com.vivo.sdkplugin", "com.bbk.launcher2"],
+            "version": "1.7", "versionCode": 17, "entry": pm.LEGACY_XPOSED_ENTRY,
+            "_idDerived": True, "_apkWithoutModuleJson": True,
+        }
+        pm.apply_existing_update_metadata(raw_meta, "[模块更新] gameblur")
+        assert raw_meta["id"] == "gameblur", raw_meta
+        assert raw_meta["versionCode"] == 18, raw_meta
+        assert raw_meta["hotToggle"] is True and raw_meta["hotOff"] == {
+            "advanced_material": False, "kpl_theme": False, "desktop_gesture": False,
+        }, raw_meta
+        assert [item["key"] for item in raw_meta["settings"]] == ["advanced_material", "kpl_theme", "desktop_gesture"]
+        assert raw_meta["scope"] == ["com.vivo.gamecube", "com.vivo.sdkplugin", "com.bbk.launcher2"], raw_meta
+        assert raw_meta["scopeNames"]["com.vivo.gamecube"] == "游戏魔盒"
+        assert raw_meta["minHost"] == 335 and raw_meta["preview"].endswith("gameblur-hero.png")
+        pm.validate_meta(raw_meta)
+        assert "_idDerived" not in pm.public_meta(raw_meta) and "_apkWithoutModuleJson" not in pm.public_meta(raw_meta)
+
+        # 显式带 module.json 且编号不一致的包仍必须拒绝，不能被标题悄悄改编号。
+        explicit = dict(raw_meta, id="other-module", _idDerived=False, _apkWithoutModuleJson=False,
+                        version="1.8", versionCode=18)
+        explicit["scope"] = ["com.vivo.gamecube", "com.vivo.sdkplugin", "com.bbk.launcher2"]
+        pm.apply_existing_update_metadata(explicit, "[模块更新] gameblur")
+        assert explicit["id"] == "other-module", explicit
+        assert pm.update_target_from_title("[模块更新] gameblur") == "gameblur"
+
+        # 同名版本重复上传不得自动抬版本号。
+        duplicate = {
+            "id": "local-gamecube-sidebar-tint", "name": "GameBlur", "version": "1.7",
+            "versionCode": 17, "entry": pm.LEGACY_XPOSED_ENTRY, "scope": [],
+            "_idDerived": True, "_apkWithoutModuleJson": True,
+            "summary": "旧简介", "description": "旧说明", "authorLinks": [], "systems": [],
+            "devices": [], "scopeVersions": [],
+        }
+        existing_entry["version"] = "1.7"
+        existing_entry["versionCode"] = 18
+        pm.apply_existing_update_metadata(duplicate, "[模块更新] gameblur")
+        assert duplicate["versionCode"] == 17, duplicate
+    finally:
+        pm.read_repo_modules = old_read
+        pm.load_existing_module_meta = old_load
+        pm._EXISTING_MODULE_META_CACHE.clear()
+        pm._EXISTING_MODULE_META_CACHE.update(old_cache)
+
+    auto_src = (upload / "auto_publish_module.py").read_text(encoding="utf-8")
+    assert "apply_existing_update_metadata" in auto_src
+    for path, label in (
+        (root / "AGENTS.md", "AGENTS.md"),
+        (root / ".github/copilot-instructions.md", ".github/copilot-instructions.md"),
+        (root / "README.md", "README.md"),
+        (root / "scripts/module-upstream/README.md", "scripts/module-upstream/README.md"),
+    ):
+        text = path.read_text(encoding="utf-8")
+        for needle in ("APK 更新", "_idDerived", "hotOff", "versionCode"):
+            assert needle in text, f"{label} 缺少 APK 更新适配规则：{needle}"
+
+
 if __name__ == "__main__":
     check_xposed_kotlin()
     check_xposed_replacement_api()
@@ -1224,4 +1324,5 @@ if __name__ == "__main__":
     check_security_hardening()
     check_cloud_hardening_round()
     check_security_fixes_round()
+    check_derived_apk_update_metadata()
     print("源码构建器校验通过：源码元数据保留、Kotlin Xposed、Kotlin 原生插件、Java Xposed、编译期桩类排除、作用域与日志规范化、框架包名适配、上传 Root 安全检测、上传身份与附件下载安全、原始开源开发者更新授权、更新校验与已有模块保护、热切换规则回写、索引签名与密钥传递、云端路径/元数据/索引/公告图片/清理安全加固")

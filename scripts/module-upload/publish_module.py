@@ -681,19 +681,146 @@ def inherit_existing_module_meta(meta: dict[str, Any], entries: list[dict[str, A
                 break
 
 
+APK_UPDATE_INHERIT_KEYS = (
+    "settings", "scopeNames", "preview", "hotToggle", "pages",
+    "minHost", "permissions", "applyHint",
+)
+_EXISTING_MODULE_META_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
+
+
+def load_existing_module_meta(repo: str, module_id: str, entry: dict[str, Any]) -> dict[str, Any]:
+    """读取线上已有模块包内的完整 module.json，供无元数据的 APK/源码更新继承设置与热切换信息。"""
+    cache_key = (repo, module_id)
+    cached = _EXISTING_MODULE_META_CACHE.get(cache_key)
+    if cached is not None:
+        return copy.deepcopy(cached)
+    url = str(entry.get("downloadUrl") or "").strip()
+    if not url:
+        url = f"https://gitee.com/{repo}/raw/master/modules/{module_id}.zip"
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        raise PublishError("已有模块下载地址不合法，无法继承设置信息")
+    last_error = "无响应"
+    for attempt in range(3):
+        try:
+            response = requests.get(
+                url,
+                params={"t": int(time.time() * 1000) + attempt},
+                headers={"Cache-Control": "no-cache", "Pragma": "no-cache"},
+                timeout=60,
+            )
+            if response.status_code == 200:
+                if len(response.content) > MAX_MODULE_BYTES:
+                    raise PublishError("已有模块包超过大小限制")
+                existing_meta, _ = load_package(response.content)
+                _EXISTING_MODULE_META_CACHE[cache_key] = copy.deepcopy(existing_meta)
+                return existing_meta
+            last_error = f"HTTP {response.status_code}"
+        except PublishError:
+            raise
+        except requests.RequestException as exc:
+            last_error = str(exc)
+    raise PublishError(f"读取原模块设置信息失败：{last_error}，请稍后重试")
+
+
+def inherit_derived_update_metadata(meta: dict[str, Any], existing_meta: dict[str, Any]) -> None:
+    """无 module.json 的 APK/源码更新沿用原模块设置、热切换与作用域说明，并按当前规则清理旧 hotOff。"""
+    for key in APK_UPDATE_INHERIT_KEYS:
+        current = meta.get(key)
+        if current not in (None, "", [], {}):
+            continue
+        value = existing_meta.get(key)
+        if value not in (None, "", [], {}):
+            meta[key] = copy.deepcopy(value)
+    existing_scope = existing_meta.get("scope") if isinstance(existing_meta.get("scope"), list) else []
+    if existing_scope:
+        merged_scope: list[Any] = []
+        candidate_scope = meta.get("scope") if isinstance(meta.get("scope"), list) else []
+        for item in [*existing_scope, *candidate_scope]:
+            if isinstance(item, str) and item.strip() and item not in merged_scope:
+                merged_scope.append(item)
+        if merged_scope:
+            meta["scope"] = merged_scope
+    settings = meta.get("settings") if isinstance(meta.get("settings"), list) else []
+    setting_keys = {
+        str(item.get("key") or "").strip()
+        for item in settings
+        if isinstance(item, dict) and str(item.get("key") or "").strip()
+    }
+    if meta.get("hotToggle") is True:
+        raw_hot_off = existing_meta.get("hotOff")
+        if isinstance(raw_hot_off, dict):
+            filtered_hot_off = {
+                key: copy.deepcopy(value)
+                for key, value in raw_hot_off.items()
+                if isinstance(key, str) and key in setting_keys and key not in RESERVED_SETTING_KEYS
+            }
+            if filtered_hot_off:
+                meta["hotOff"] = filtered_hot_off
+            else:
+                meta.pop("hotOff", None)
+        elif "hotOff" in meta and not isinstance(meta.get("hotOff"), dict):
+            meta.pop("hotOff", None)
+    else:
+        meta.pop("hotOff", None)
+
+
+def advance_derived_update_version_code(meta: dict[str, Any], entries: list[dict[str, Any]]) -> None:
+    """APK/源码更新版本名已变但版本号没递增时，自动接续线上最大 versionCode。"""
+    version = str(meta.get("version") or "").strip()
+    if not version:
+        return
+    existing_versions = {str(entry.get("version") or "").strip() for entry in entries}
+    if version in existing_versions:
+        return
+    codes = [
+        entry.get("versionCode") for entry in entries
+        if isinstance(entry.get("versionCode"), int) and not isinstance(entry.get("versionCode"), bool)
+    ]
+    code = meta.get("versionCode")
+    if isinstance(code, bool) or not isinstance(code, int) or not codes:
+        return
+    old_code = max(codes)
+    if code <= old_code:
+        meta["versionCode"] = old_code + 1
+
+
 def apply_existing_update_metadata(meta: dict[str, Any], title: str) -> None:
     target = update_target_from_title(title)
-    if not target or target != str(meta.get("id") or "").strip():
+    if not target:
         return
-    entries: list[dict[str, Any]] = []
+    matches: list[tuple[str, dict[str, Any]]] = []
     for repo in (BETA_UPDATE_REPO, STABLE_UPDATE_REPO):
         match = next(
             (item for item in read_repo_modules(repo) if str(item.get("id") or "").strip() == target),
             None,
         )
         if match:
-            entries.append(match)
+            matches.append((repo, match))
+    entries = [item for _repo, item in matches]
+    if not entries:
+        return
+    candidate_id = str(meta.get("id") or "").strip()
+    derived_id = bool(meta.get("_idDerived"))
+    if candidate_id != target:
+        if not derived_id:
+            return
+        meta["id"] = target
+        meta["_reboundTargetId"] = True
     inherit_existing_module_meta(meta, entries)
+    if meta.get("_apkWithoutModuleJson") or meta.get("_sourceWithoutModuleJson"):
+        existing_meta: dict[str, Any] | None = None
+        last_error: Exception | None = None
+        for repo, item in matches:
+            try:
+                existing_meta = load_existing_module_meta(repo, target, item)
+                break
+            except Exception as exc:  # noqa: BLE001 - 尝试另一个仓库的线上模块包
+                last_error = exc
+        if existing_meta is None:
+            raise PublishError(f"读取原模块设置信息失败：{last_error or '未知错误'}")
+        inherit_derived_update_metadata(meta, existing_meta)
+        advance_derived_update_version_code(meta, entries)
 
 
 def apply_form_metadata(meta: dict[str, Any], issue_body: str) -> None:
@@ -1247,6 +1374,8 @@ def apk_to_package(apk_bytes: bytes) -> tuple[dict[str, Any], bytes]:
         "description": description[:20000],
         "scope": scope,
     })
+    meta["_idDerived"] = not bool(base_id)
+    meta["_apkWithoutModuleJson"] = not bool(base)
     if permissions:
         meta["permissions"] = permissions
     meta.setdefault("author", "")
@@ -3319,6 +3448,7 @@ def build_source_package(raw_bytes: bytes) -> tuple[dict[str, Any], bytes]:
         "scopeVersions": [],
     }
     extra_meta = meta_info.get("moduleMeta") if isinstance(meta_info.get("moduleMeta"), dict) else {}
+    extra_id = ""
     if extra_meta:
         extra_id = str(extra_meta.get("id") or "").strip()
         if extra_id:
@@ -3333,6 +3463,8 @@ def build_source_package(raw_bytes: bytes) -> tuple[dict[str, Any], bytes]:
                 meta[key] = extra_meta[key]
         if not meta.get("scope") and isinstance(extra_meta.get("scope"), list):
             meta["scope"] = extra_meta["scope"]
+    meta["_idDerived"] = not bool(extra_id)
+    meta["_sourceWithoutModuleJson"] = not bool(extra_meta)
     permissions = [str(item) for item in (meta_info.get("permissions") or []) if str(item).strip()]
     if permissions:
         meta["permissions"] = permissions
