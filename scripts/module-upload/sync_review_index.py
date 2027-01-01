@@ -107,8 +107,7 @@ ROOT_RULES: list[tuple[str, list[str]]] = [
         r"(?i)(?:\bsu\s+(?:-\w+\s+)*-(?:c|s)\b|/(?:system/(?:bin|xbin)|sbin|debug_ramdisk|data/adb/(?:magisk|ksu)/bin)/su\b)",
     ]),
     ("Root 提权参数组合（su + -c）", [
-        r"(?<![A-Za-z0-9_])su(?![A-Za-z0-9_])",
-        r"(?<![A-Za-z0-9_])-c(?![A-Za-z0-9_])",
+        r"""(?<![A-Za-z0-9_])(?:su[\s"'`,;:\[\](){}]{0,12}-c|-c[\s"'`,;:\[\](){}]{0,12}su)(?![A-Za-z0-9_])""",
     ]),
     ("宿主 root 桥接入口", [
         r"\bFanBridgeService\b|\bcom[./]liquidglass[./]chatnotify[./]FanBridge\b",
@@ -222,6 +221,32 @@ def download_attachment(url: str, token: str = "") -> bytes:
         raise RuntimeError(str(exc)) from exc
 
 
+def dex_strings(raw: bytes) -> str:
+    """只取 DEX 字符串常量，避免字节码二进制碰巧出现 su/-c 等短词造成误报。"""
+    if len(raw) < 0x70 or raw[:4] != b"dex\n":
+        return raw.decode("latin1", "ignore")
+    count = int.from_bytes(raw[0x38:0x3C], "little")
+    ids_off = int.from_bytes(raw[0x3C:0x40], "little")
+    if count <= 0 or ids_off <= 0 or ids_off + count * 4 > len(raw):
+        return raw.decode("latin1", "ignore")
+    out: list[str] = []
+    for index in range(min(count, 300000)):
+        off = ids_off + index * 4
+        data_off = int.from_bytes(raw[off:off + 4], "little")
+        if data_off <= 0 or data_off >= len(raw):
+            continue
+        p = data_off
+        while p < len(raw) and (raw[p] & 0x80):
+            p += 1
+        p += 1
+        start = p
+        while p < len(raw) and raw[p] != 0:
+            p += 1
+        if p > start:
+            out.append(raw[start:p].decode("utf-8", "replace"))
+    return "\n".join(out)
+
+
 def collect_scan_text(data: bytes) -> str:
     parts: list[str] = []
     total = 0
@@ -250,7 +275,7 @@ def collect_scan_text(data: bytes) -> str:
                     break
                 total += len(raw)
                 if name.endswith(".dex"):
-                    parts.append(raw.decode("latin1", "ignore"))
+                    parts.append(dex_strings(raw))
                 else:
                     parts.append(raw.decode("utf-8", "ignore"))
                 if total >= limit:

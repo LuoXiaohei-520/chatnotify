@@ -421,6 +421,20 @@ def check_upload_security_scan() -> None:
     assert not clean["root"] and not clean["destructive"] and not clean["rejectReasons"], clean
     benign = review_scan.local_security_scan("super user -cool superuser")
     assert not benign["root"], benign
+    noise = review_scan.local_security_scan('class Demo { int a = 0x5375; int b = 0x2d63; } "Su" ' + "x" * 80 + " -c")
+    assert not noise["root"], f"二进制/远距离字节不应组合成 su -c 误报：{noise}"
+    dex = bytearray(0x80)
+    dex[:4] = b"dex\n"
+    dex[0x38:0x3C] = (2).to_bytes(4, "little")
+    dex[0x3C:0x40] = (0x70).to_bytes(4, "little")
+    dex[0x70:0x74] = (0x78).to_bytes(4, "little")
+    dex[0x74:0x78] = (0x7C).to_bytes(4, "little")
+    dex[0x78:0x7C] = b"\x02-c\x00"
+    dex[0x7C:0x80] = b"\x02su\x00"
+    extracted = review_scan.dex_strings(bytes(dex))
+    assert extracted.splitlines() == ["-c", "su"], extracted
+    dex_combo = review_scan.local_security_scan(extracted)
+    assert dex_combo["root"] and "Root 提权参数组合（su + -c）" in dex_combo["rejectReasons"][0], dex_combo
     fan = review_scan.local_security_scan('Settings.Global.getInt(cr, "fan_rpm_cache", -1)', "iqoo-fan-rpm")
     assert not fan["root"] and not fan["rejectReasons"], fan
     official = review_scan.local_security_scan('callProvider(context, "modules_refresh", null)', "originmodifier")

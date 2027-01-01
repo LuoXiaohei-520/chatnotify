@@ -194,3 +194,9 @@
 - 扩展模块上传与更新共用的每日次数限制（`auto_publish_module.py` 的 `_enforce_daily_limit`）只限制普通账号；Issue 作者或操作者为管理员（`OWNER_ID`）时直接放行，不读取也不拦截今日上传次数。
 - 表单说明必须同步写明「管理员不受每日次数限制」；临时 Root 方案上传链路目前无每日次数限制，若以后新增必须同样给管理员豁免。
 - 已发生事故：2027-01-01 管理员账号更新 `fucsuperx`（Issue #55）时被「今天已成功提交 2 次」拦截；`verify_source_builder.py` 的 `check_upload_identity_security` 必须分别验证管理员放行与普通账号超限仍被拦截。
+
+## 28. 本地安全扫描的 DEX 只解析字符串常量，短词规则必须要求真实相邻
+
+- 上传/修改检测与宿主 `ModuleSecurityScanner` 都必须只解析 DEX 字符串常量（string_ids/string_data），禁止把 `.dex` 原始字节按 Latin-1 当文本扫描；否则 `su`、`-c` 等短词会被随机字节码命中，任意正常模块都可能被误判为「Root 提权参数组合（su + -c）」。已发生事故：2027-01-01 用户下载自有模块「解除桌面原子组件上限限制」1.2.3 时被宿主误报拦截。
+- `Root 提权参数组合（su + -c）` 必须是同一条正则内相邻出现的参数组合（允许引号、逗号、空白、括号、换行分隔，最多 12 个分隔字符，支持 `su` 在前或 `-c` 在前），禁止拆成两个独立正则对全文分别 `all()`；`su` 不得大小写不敏感匹配随机字节（Linux 命令区分大小写）。
+- 宿主 `ModuleSecurityScanner.kt` 与云端 `sync_review_index.py` 必须同步修改；`verify_source_builder.py` 的 `check_upload_security_scan` 必须覆盖真实 `arrayOf("su", "-c")` 仍拦截、远距离二进制噪声不误报、DEX 字符串提取后真实 `su`/`-c` 仍拦截；发布后回读宿主与云端源码确认。回归门禁：`scripts/module-upload/verify_source_builder.py` 必须验证上述三类用例；改动扫描规则后先在真实模块包（如 `com-liquidglass-widgetlimit.zip`）上本地扫描确认零误报。
