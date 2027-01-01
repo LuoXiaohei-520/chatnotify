@@ -93,7 +93,7 @@ body:
     attributes:
       label: "更新日志"
       description: "每行一条，提交后自动编号；清空可移除"
-      value: "1. 合并精简为单个综合拦截样本，并新增 mv/cp 改写系统关键文件与 mount/umount 挂载卸载检测标记。"
+      value: "1. 更新安全检测样本，新增 DEX 字符串与更多格机、敏感权限标记。"
     validations:
       required: false
   - type: textarea

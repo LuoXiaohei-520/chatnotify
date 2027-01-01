@@ -97,7 +97,7 @@ body:
     attributes:
       label: "更新日志"
       description: "每行一条，提交后自动编号；清空可移除"
-      value: "1. 新增后台美化功能，支持去除后台里的底部按钮、箭头、小锁头，同时也可关闭下拉锁定，让后台卡片更简洁美观"
+      value: "1. 修复模块广播可被伪造的问题，只接受宿主签名权限广播并重新读取宿主设置。"
     validations:
       required: false
   - type: textarea
