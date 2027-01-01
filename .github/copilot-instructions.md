@@ -59,3 +59,5 @@
 27. 管理员不受扩展模块每日上传/更新次数限制：`auto_publish_module.py` 的 `_enforce_daily_limit` 在 Issue 作者或操作者为管理员时直接放行；普通账号仍限制每天 2 次，表单说明同步写明管理员豁免；`verify_source_builder.py` 必须验证管理员放行与普通账号拦截。
 
 28. 安全扫描禁止把 `.dex` 原始字节按文本扫描，必须只解析 DEX 字符串常量；`su` + `-c` 参数组合必须是同一条正则内相邻（最多 12 个分隔字符，支持任意顺序）且 `su` 区分大小写，禁止两个独立正则对全文分别匹配。宿主 `ModuleSecurityScanner.kt` 与云端 `sync_review_index.py` 同步修改；`verify_source_builder.py` 必须覆盖真实 `arrayOf("su", "-c")` 仍拦截、远距离二进制噪声不误报、DEX 字符串提取后仍拦截。已发生事故：`com-liquidglass-widgetlimit` 1.2.3 的字节码随机出现 `Su` 与 `-c` 被误报拦截。
+
+29. 源码构建器必须读取并保留源码包里的 `assets/module.json`（任意 `module.json` 取最浅一层）设置与热切换元数据（`settings/pages/hotToggle/hotOff/...`），不能只生成 id/name/version/scope；兼容层必须提供 `CompatRuntime.settings()` 供经典 Xposed 模块读取宿主实时设置；模块必须在源码 `assets/module.json` 声明专属设置和 `hotToggle/hotOff` 并监听宿主 `MODULE_EVENT` 原地还原。`verify_source_builder.py` 的 `check_source_module_metadata` 必须覆盖 `settings/hotToggle/hotOff` 保留与 `CompatRuntime.settings()`。已发生事故：`com-liquidglass-widgetlimit` 1.2.3 后台美化开关未展示且开关模块会强停系统桌面进程。

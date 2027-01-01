@@ -200,3 +200,9 @@
 - 上传/修改检测与宿主 `ModuleSecurityScanner` 都必须只解析 DEX 字符串常量（string_ids/string_data），禁止把 `.dex` 原始字节按 Latin-1 当文本扫描；否则 `su`、`-c` 等短词会被随机字节码命中，任意正常模块都可能被误判为「Root 提权参数组合（su + -c）」。已发生事故：2027-01-01 用户下载自有模块「解除桌面原子组件上限限制」1.2.3 时被宿主误报拦截。
 - `Root 提权参数组合（su + -c）` 必须是同一条正则内相邻出现的参数组合（允许引号、逗号、空白、括号、换行分隔，最多 12 个分隔字符，支持 `su` 在前或 `-c` 在前），禁止拆成两个独立正则对全文分别 `all()`；`su` 不得大小写不敏感匹配随机字节（Linux 命令区分大小写）。
 - 宿主 `ModuleSecurityScanner.kt` 与云端 `sync_review_index.py` 必须同步修改；`verify_source_builder.py` 的 `check_upload_security_scan` 必须覆盖真实 `arrayOf("su", "-c")` 仍拦截、远距离二进制噪声不误报、DEX 字符串提取后真实 `su`/`-c` 仍拦截；发布后回读宿主与云端源码确认。回归门禁：`scripts/module-upload/verify_source_builder.py` 必须验证上述三类用例；改动扫描规则后先在真实模块包（如 `com-liquidglass-widgetlimit.zip`）上本地扫描确认零误报。
+
+## 29. 源码构建机器人必须保留模块自己的设置与热切换元数据
+
+- 上传源码 zip 时，`build_source_package` 必须读取 `assets/module.json`（或任意 `module.json`，取层级最浅者）并合并到生成元数据：`id/name/summary/description/author/authorLinks/systems/devices/scopeVersions/scopeNames/minHost/settings/pages/hotToggle/hotOff/preview/openSource/upstreamUrl/applyHint`，版本号与入口仍以源码构建结果为准，禁止只输出 id/name/version/scope 就丢掉模块设置与热切换声明。
+- 带模块内设置或需要开关模块不重启作用域进程的模块，必须在源码 `assets/module.json` 声明 `settings`、`hotToggle: true` 和 `hotOff`；经典 Xposed 模块通过构建器兼容层 `CompatRuntime.settings()` 读取宿主实时设置（含 `host_enabled` 与模块开关），并监听宿主 `io.github.luoxiaohei_520.chatnotify.MODULE_EVENT` 广播原地还原/恢复。已发生事故：`com-liquidglass-widgetlimit` 1.2.3 的「后台美化」设置与热切换未进入模块包与索引，宿主显示不了后台美化开关，开启/关闭模块都会强停系统桌面进程。
+- 回归门禁：`verify_source_builder.py` 的 `check_source_module_metadata` 必须用带 `assets/module.json` 的源码包断言生成元数据保留 `settings`、`hotToggle`、`hotOff` 与模块 id，并检查 `CompatRuntime.settings()` 存在；发布后回读线上 `modules.json` 与模块包内 `module.json`，确认 `settings`、`hotToggle`、`hotOff`、版本号与代码一致。

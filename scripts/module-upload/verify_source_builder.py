@@ -169,6 +169,64 @@ class WidgetLimitHook : IXposedHookLoadPackage {
     assert b"returnConstant" in dex
 
 
+def check_source_module_metadata() -> None:
+    """源码构建必须保留 assets/module.json 里的设置、热切换等元数据，不能只留下基础字段。"""
+    assert "public static Map<String, Object> settings()" in pm.COMPAT_RUNTIME_JAVA, "兼容层缺少读取宿主设置的方法"
+    files = {
+        "Demo/app/src/main/AndroidManifest.xml": manifest('package="com.example.widgetlimit"'),
+        "Demo/app/build.gradle.kts": """android {
+    namespace = "com.example.widgetlimit"
+    defaultConfig {
+        versionCode = 10
+        versionName = "1.2.4"
+    }
+}
+""",
+        "Demo/app/src/main/assets/xposed_init": "com.example.widgetlimit.WidgetLimitHook\n",
+        "Demo/app/src/main/assets/module.json": json.dumps({
+            "id": "com-liquidglass-widgetlimit",
+            "name": "解除桌面原子组件上限限制",
+            "settings": [{
+                "key": "recents_beautify",
+                "title": "后台美化",
+                "summary": "去除后台底部按钮、卡片箭头和小锁头，关闭下拉锁定",
+                "type": "switch",
+                "default": True,
+            }],
+            "hotToggle": True,
+            "hotOff": {"recents_beautify": False},
+        }, ensure_ascii=False),
+        "Demo/app/src/main/java/com/example/widgetlimit/WidgetLimitHook.java": """package com.example.widgetlimit;
+
+import com.chatnotify.compat.CompatRuntime;
+import de.robv.android.xposed.IXposedHookLoadPackage;
+import de.robv.android.xposed.callbacks.XC_LoadPackage;
+import java.util.Map;
+
+public class WidgetLimitHook implements IXposedHookLoadPackage {
+    @Override
+    public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
+        Map<String, Object> settings = CompatRuntime.settings();
+        if (settings.isEmpty()) return;
+    }
+}
+""",
+        **RESOURCES,
+    }
+    meta, dex = pm.build_source_package(make_zip(files))
+    assert meta["id"] == "com-liquidglass-widgetlimit", meta
+    assert meta["version"] == "1.2.4" and meta["versionCode"] == 10, meta
+    assert meta.get("hotToggle") is True, meta
+    assert meta.get("hotOff") == {"recents_beautify": False}, meta
+    assert meta.get("settings") and meta["settings"][0]["key"] == "recents_beautify", meta
+    assert meta["settings"][0]["title"] == "后台美化", meta
+    assert b"WidgetLimitHook" in dex and b"XposedPluginAdapter" in dex
+    root = Path(__file__).resolve().parents[2]
+    for rel in ("AGENTS.md", ".github/copilot-instructions.md"):
+        text = (root / rel).read_text(encoding="utf-8")
+        assert "assets/module.json" in text and "check_source_module_metadata" in text, f"{rel} 缺少源码元数据保留规则"
+
+
 def check_native_kotlin() -> None:
     files = {
         "app/src/main/AndroidManifest.xml": manifest('package="com.example.kotbase"'),
@@ -1003,6 +1061,7 @@ def check_cloud_hardening_round() -> None:
 if __name__ == "__main__":
     check_xposed_kotlin()
     check_xposed_replacement_api()
+    check_source_module_metadata()
     check_native_kotlin()
     check_java_xposed()
     check_compile_only_stub_excluded()
@@ -1015,4 +1074,4 @@ if __name__ == "__main__":
     check_release_signing_rules()
     check_security_hardening()
     check_cloud_hardening_round()
-    print("源码构建器校验通过：Kotlin Xposed、Kotlin 原生插件、Java Xposed、编译期桩类排除、作用域与日志规范化、框架包名适配、上传 Root 安全检测、上传身份与附件下载安全、原始开源开发者更新授权、更新校验与已有模块保护、热切换规则回写、索引签名与密钥传递、云端路径/元数据/索引/公告图片/清理安全加固")
+    print("源码构建器校验通过：源码元数据保留、Kotlin Xposed、Kotlin 原生插件、Java Xposed、编译期桩类排除、作用域与日志规范化、框架包名适配、上传 Root 安全检测、上传身份与附件下载安全、原始开源开发者更新授权、更新校验与已有模块保护、热切换规则回写、索引签名与密钥传递、云端路径/元数据/索引/公告图片/清理安全加固")

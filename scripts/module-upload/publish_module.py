@@ -1438,6 +1438,24 @@ def read_source_metadata(archive: zipfile.ZipFile, names: list[str], sources: di
         version_code = int(version_code_text or "1")
     except ValueError:
         version_code = 1
+    module_meta: dict[str, Any] = {}
+    meta_candidates = [
+        name for name in names
+        if name == "module.json" or name.endswith("/module.json")
+        or name == "assets/module.json" or name.endswith("/assets/module.json")
+    ]
+    if meta_candidates:
+        meta_name = min(meta_candidates, key=lambda name: (name.count("/"), len(name)))
+        meta_raw = archive.read(meta_name)
+        if len(meta_raw) > MAX_MODULE_JSON_BYTES:
+            raise PublishError(f"源码包里的 {meta_name} 超过 256KB 上限")
+        try:
+            parsed_meta = json.loads(meta_raw.decode("utf-8-sig"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise PublishError(f"源码包里的 {meta_name} 解析失败：{exc}") from exc
+        if not isinstance(parsed_meta, dict):
+            raise PublishError(f"源码包里的 {meta_name} 顶层必须是对象")
+        module_meta = parsed_meta
     return {
         "package": package,
         "namespace": str(gradle_meta.get("namespace") or package).strip(),
@@ -1448,6 +1466,7 @@ def read_source_metadata(archive: zipfile.ZipFile, names: list[str], sources: di
         "scope": scope,
         "permissions": permissions,
         "xposedEntry": xposed_entry,
+        "moduleMeta": module_meta,
     }
 
 
@@ -1512,6 +1531,7 @@ import java.lang.reflect.Member;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 public final class CompatRuntime {
     private static volatile PluginContext context;
@@ -1541,6 +1561,20 @@ public final class CompatRuntime {
 
     public static void install(PluginContext value) {
         context = value;
+    }
+
+    /** 让经典 Xposed 模块可以读取宿主实时设置（含 host_enabled 与模块开关）。 */
+    public static Map<String, Object> settings() {
+        final PluginContext value = context;
+        if (value == null) return java.util.Collections.emptyMap();
+        try {
+            Map<String, Object> current = value.settings();
+            if (current == null || current.isEmpty()) return java.util.Collections.emptyMap();
+            return new java.util.HashMap<String, Object>(current);
+        } catch (Throwable error) {
+            log("读取模块设置失败 " + error);
+            return java.util.Collections.emptyMap();
+        }
     }
 
     public static void log(String message) {
@@ -3203,6 +3237,21 @@ def build_source_package(raw_bytes: bytes) -> tuple[dict[str, Any], bytes]:
         "devices": [],
         "scopeVersions": [],
     }
+    extra_meta = meta_info.get("moduleMeta") if isinstance(meta_info.get("moduleMeta"), dict) else {}
+    if extra_meta:
+        extra_id = str(extra_meta.get("id") or "").strip()
+        if extra_id:
+            meta["id"] = extra_id
+        for key in (
+            "name", "summary", "description", "author", "authorLinks",
+            "systems", "devices", "scopeVersions", "scopeNames", "minHost",
+            "settings", "pages", "hotToggle", "hotOff", "preview",
+            "openSource", "upstreamUrl", "applyHint",
+        ):
+            if key in extra_meta:
+                meta[key] = extra_meta[key]
+        if not meta.get("scope") and isinstance(extra_meta.get("scope"), list):
+            meta["scope"] = extra_meta["scope"]
     permissions = [str(item) for item in (meta_info.get("permissions") or []) if str(item).strip()]
     if permissions:
         meta["permissions"] = permissions
