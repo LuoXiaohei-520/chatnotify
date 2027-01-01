@@ -29,7 +29,7 @@ body:
     attributes:
       label: "模块介绍"
       description: "会同步更新到模块列表和详情页简介"
-      value: "解除iQOO游戏肩键黑名单，让您用上满血的游戏肩键扩展"
+      value: "解除iQOO游戏肩键黑名单，让您用上满血的游戏肩键扩展。另有五操作，但仅供学习和交流使用，请勿用于正式虚拟游戏世界场景"
     validations:
       required: false
   - type: input
