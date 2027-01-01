@@ -75,7 +75,7 @@ body:
     attributes:
       label: "支持的作用域版本"
       description: "每行一条；清空可移除"
-      value: "系统桌面：17.0.0.454\n17.0.0.422和17.0.0.494"
+      value: "系统桌面：17.0.0.422、17.0.0.454和17.0.0.494"
     validations:
       required: false
   - type: input
