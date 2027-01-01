@@ -29,7 +29,7 @@ body:
     attributes:
       label: "模块介绍"
       description: "会同步更新到模块列表和详情页简介"
-      value: "可以解除系统桌面对原子组件数量的限制"
+      value: "可以解除系统桌面对原子组件数量的限制。另外有后台美化，能去除后台底部按钮、卡片箭头和小锁头，禁用下拉后台卡片锁定/解锁"
     validations:
       required: false
   - type: input
@@ -75,7 +75,7 @@ body:
     attributes:
       label: "支持的作用域版本"
       description: "每行一条；清空可移除"
-      value: "系统桌面：17.0.0.454\n17.0.0.422和17.0.0.494"
+      value: "系统桌面：17.0.0.422、17.0.0.454和17.0.0.494"
     validations:
       required: false
   - type: input
@@ -97,7 +97,7 @@ body:
     attributes:
       label: "更新日志"
       description: "每行一条，提交后自动编号；清空可移除"
-      value: "1. 首个版本"
+      value: "1. 修复模块广播可被伪造的问题，只接受宿主签名权限广播并重新读取宿主设置。"
     validations:
       required: false
   - type: textarea
