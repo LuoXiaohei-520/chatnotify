@@ -29,7 +29,7 @@ body:
     attributes:
       label: "模块介绍"
       description: "会同步更新到模块列表和详情页简介"
-      value: "可以解除系统桌面对原子组件数量的限制"
+      value: "可以解除系统桌面对原子组件数量的限制。另外有后台美化，能去除后台底部按钮、卡片箭头和小锁头，禁用下拉后台卡片锁定/解锁"
     validations:
       required: false
   - type: input
