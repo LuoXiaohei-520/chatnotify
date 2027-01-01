@@ -188,3 +188,9 @@
 - 兼容层必须提供 `XC_MethodReplacement.returnConstant(...)`、`DO_NOTHING`、`XCallback` 优先级构造、`XC_MethodHook.getResultOrThrowable()`、`XposedBridge.invokeOriginalMethod` / `unhookMethod` / `getXposedVersion` 及 `XposedHelpers` 常用字段、构造与附加字段 API，不能只覆盖个别样例。
 - 已发生事故：2027-01-01 上传「解除桌面原子组件上限限制」源码包（Issue #54）时，`WidgetLimitHook.kt` 调用 `XC_MethodReplacement.returnConstant(true)` 被源码构建器报 unresolved reference，导致自动发布失败；补齐标准 API 后构建通过。
 - 回归门禁：`verify_source_builder.py` 的 `check_xposed_replacement_api` 必须用调用 `returnConstant(true)` / `returnConstant(int, Object)` / `DO_NOTHING` 的 Kotlin Xposed 源码包实际构建并断言 DEX 含 `XC_MethodReplacement`；改动兼容层后必须重跑完整 verify，并用真实失败源码包本地 `build_source_package` 复验。
+
+## 27. 管理员不受每日上传/更新次数限制
+
+- 扩展模块上传与更新共用的每日次数限制（`auto_publish_module.py` 的 `_enforce_daily_limit`）只限制普通账号；Issue 作者或操作者为管理员（`OWNER_ID`）时直接放行，不读取也不拦截今日上传次数。
+- 表单说明必须同步写明「管理员不受每日次数限制」；临时 Root 方案上传链路目前无每日次数限制，若以后新增必须同样给管理员豁免。
+- 已发生事故：2027-01-01 管理员账号更新 `fucsuperx`（Issue #55）时被「今天已成功提交 2 次」拦截；`verify_source_builder.py` 的 `check_upload_identity_security` 必须分别验证管理员放行与普通账号超限仍被拦截。

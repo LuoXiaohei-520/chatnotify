@@ -84,7 +84,16 @@ def _daily_upload_count(author: str, author_id: str = "") -> int | None:
     return count
 
 
+def _daily_limit_exempt() -> bool:
+    """管理员账号（上传者或操作者）不受每日上传/更新次数限制。"""
+    return base.is_admin_user_id(os.environ.get("ISSUE_AUTHOR_ID", "")) or base.is_admin_user_id(
+        os.environ.get("ACTOR_ID", "")
+    )
+
+
 def _enforce_daily_limit() -> None:
+    if _daily_limit_exempt():
+        return
     author = os.environ.get("ISSUE_AUTHOR", "").strip().lstrip("@")
     uploaded_today = _daily_upload_count(author, os.environ.get("ISSUE_AUTHOR_ID", ""))
     if uploaded_today is not None and uploaded_today >= DAILY_UPLOAD_LIMIT:

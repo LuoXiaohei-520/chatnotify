@@ -512,6 +512,35 @@ def check_upload_identity_security() -> None:
     import os
     from unittest.mock import patch
     import promote_module as promote
+    import auto_publish_module as auto
+
+    with patch.object(auto, "_daily_upload_count", return_value=2) as daily_count:
+        with patch.dict(os.environ, {
+            "ISSUE_AUTHOR_ID": pm.OWNER_ID,
+            "ACTOR_ID": pm.OWNER_ID,
+            "ISSUE_AUTHOR": pm.OWNER_LOGIN,
+        }):
+            auto._enforce_daily_limit()
+            assert not daily_count.called, "管理员不应触发每日上传次数统计/限制"
+        with patch.dict(os.environ, {
+            "ISSUE_AUTHOR_ID": "111",
+            "ACTOR_ID": "111",
+            "ISSUE_AUTHOR": "normal-user",
+        }, clear=False):
+            try:
+                auto._enforce_daily_limit()
+            except pm.PublishError as exc:
+                assert "每天最多上传或更新 2 次模块" in str(exc)
+            else:
+                raise AssertionError("普通账号超过每日上传限制未被拦截")
+            assert daily_count.called
+    root = Path(__file__).resolve().parents[2]
+    for template in ("module-upload.yml", "module-update.yml"):
+        text = (root / ".github/ISSUE_TEMPLATE" / template).read_text(encoding="utf-8")
+        assert "管理员不受每日次数限制" in text, f"{template} 未说明管理员不受每日上传限制"
+    for doc in ("AGENTS.md", ".github/copilot-instructions.md"):
+        text = (root / doc).read_text(encoding="utf-8")
+        assert "管理员不受" in text and "每日" in text, f"{doc} 缺少管理员每日上传豁免规则"
 
     with patch.object(pm, "resolve_upstream_developers", return_value=[{"id": "666", "login": "upstream"}]):
         resolved_identity = promote.trusted_promote_identity({"upstreamUrl": "https://github.com/upstream/demo"})
