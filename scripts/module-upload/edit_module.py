@@ -378,14 +378,18 @@ def main() -> int:
             else:
                 meta.pop("developers", None)
         pub.validate_meta(meta)
+        pub.enforce_hot_toggle_policy(meta, current)
         canonical = pub.build_canonical_package(meta, dex)
         if len(canonical) > pub.MAX_MODULE_BYTES:
             raise pub.PublishError("生成的模块包超过 16MB 上限")
         security_summary = ""
         if replaced:
-            scan_parts = [scan.collect_scan_text(canonical)]
-            if uploaded_raw:
-                scan_parts.insert(0, scan.collect_scan_text(uploaded_raw))
+            try:
+                scan_parts = [scan.collect_scan_text(canonical)]
+                if uploaded_raw:
+                    scan_parts.insert(0, scan.collect_scan_text(uploaded_raw))
+            except scan.SecurityScanError as exc:
+                raise pub.ModuleRejected(module_id, channel, f"安全检测失败：{exc}") from exc
             security = scan.local_security_scan("\n".join(scan_parts), module_id)
             vt = scan.virustotal_scan(canonical)
             reasons: list[str] = []

@@ -178,3 +178,9 @@
 - 现象/根因：安全加固把正式版转正收紧为只允许站点管理员，原上传者与原始开源模块开发者即使拥有测试版模块也无法发起转正；旧实现若重新放开，还存在 `promote()` 在测试版条目缺少身份字段时沿用模块包自称 `uploaderId/developers` 的信任漏洞，以及未合并正式版与测试版身份导致跨通道授权不一致的问题。
 - 修复：`promote_module.py` 转正前先验签读取测试版条目与正式版实时索引，使用 `publish_module.merge_identity_entries(..., resolve_developers=True)` 只从已验签索引合并 `uploaderId` 与 `developers[].id`（缺少 `developers` 时从索引里的 `upstreamUrl` 解析不可变数字 ID，绝不按登录名兜底）；Issue 作者与 `ACTOR_ID` 都必须是原上传者、原始开源开发者或站点管理员，管理员代触发时 Issue 作者也必须在允许集合内；模块包里的 `uploader/uploaderId/maintainers/developers` 无论索引是否有身份都一律清空并覆盖为可信合并身份；显式维护者没有转正权限，降级仍仅管理员，已有正式版模块继续走 `publish()` 二次更新鉴权；云端放开后 App 测试版详情页的转正入口在本地端同步前仍只对管理员显示。
 - 回归门禁：`verify_source_builder.py` 的 `check_upload_identity_security` 必须覆盖原上传者/开发者/管理员放行、显式维护者与陌生账号拒绝、Issue 作者与操作者双方校验、模块包伪造身份清空、正式版+测试版身份合并、`upstreamUrl` 开发者回退解析；`promote_module.py` 不得再出现 `require_admin_promote` 或仅限站点管理员文案，`AGENTS.md` 与 `.github/copilot-instructions.md` 不得保留旧的仅限管理员转正规则。
+
+## 26. 安全扫描全量 DEX、元数据与源码解压预算
+
+- 根因：`sync_review_index.dex_strings` 与宿主 `ModuleSecurityScanner.dexStrings` 只扫描前 30 万条字符串，可被大量合法填充绕过；畸形 DEX 长字符串会拖死扫描；`collect_scan_text` 对超 4MB 条目静默跳过；云端 `validate_meta` 未校验 `settings/hotToggle/hotOff`，`host_enabled` 可被覆盖；宿主加载已停用 `hotToggle` 模块并因 `hotOff` 非空继续放行 Hook；实时活动查询失败时凭清单权限自动写白名单；WidgetLimit 导出广播信任 extras；源码 zip 直接 `archive.read` 无解压预算。
+- 修复：云端与宿主 DEX 解析改为全量扫描并设置字符串数/单字符串/展开字符上限，异常和超限一律失败关闭；扫描函数捕获 `SecurityScanError` 转为驳回；`duplicate_detector` 复用解析器；`validate_meta` 增加 settings 项校验、保留键禁止、`hotToggle` 布尔与 `hotOff` 白名单校验，并增加 `enforce_hot_toggle_policy`；宿主强制 `host_enabled` 权威且过滤保留键，`loadPlugins` 仅加载启用模块、`hookDisabled` 未启用即跳过，保留现有热切换；实时活动仅放行已入白名单应用；WidgetLimit `MODULE_EVENT` 接收器使用宿主签名权限且忽略 extras 重读 `CompatRuntime.settings()`，独立开关使用模块签名权限；云端新增 `ZipReadBudget` 覆盖源码包所有读取路径。
+- 回归门禁：`verify_source_builder.py` 的 `check_security_fixes_round` 必须覆盖 30 万条后恶意字符串命中、畸形 DEX 失败关闭、超大扫描条目拒绝、非法元数据拒绝、普通用户新增 hotToggle 拒绝、源码 zip 单项/累计超限拒绝；改动扫描、元数据、解压或宿主对应逻辑后必须完整跑校验并发布新测试版回读。

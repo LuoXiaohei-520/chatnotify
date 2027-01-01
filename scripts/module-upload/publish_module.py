@@ -62,6 +62,63 @@ MAX_MODULE_JSON_BYTES = 256 * 1024
 MAX_META_BYTES = MAX_MODULE_JSON_BYTES
 MAX_INDEX_BYTES = 2 * 1024 * 1024
 MAX_INDEX_ENTRY_BYTES = 256 * 1024
+MAX_SOURCE_ARCHIVE_ENTRIES = 5000
+MAX_SOURCE_ENTRY_BYTES = 8 * 1024 * 1024
+MAX_SOURCE_TOTAL_BYTES = 64 * 1024 * 1024
+RESERVED_SETTING_KEYS = frozenset({"host_enabled"})
+SETTING_KEY_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+SETTING_TYPES = frozenset({
+    "switch", "slider", "choice", "style", "font", "color", "apps", "image", "action", "order",
+})
+MAX_SETTINGS = 512
+MAX_HOT_OFF_KEYS = 32
+MAX_HOT_OFF_STRING = 2048
+
+
+class ZipReadBudget:
+    """按单个条目和累计解压量双重限额读取 zip，防止压缩炸弹打满内存/磁盘。"""
+
+    def __init__(self, total_bytes: int = MAX_SOURCE_TOTAL_BYTES, name_map: dict[str, str] | None = None):
+        self.remaining = total_bytes
+        self.name_map = dict(name_map or {})
+
+    def read(
+        self,
+        archive: zipfile.ZipFile,
+        name: str,
+        *,
+        max_bytes: int = MAX_SOURCE_ENTRY_BYTES,
+        label: str = "源码包文件",
+    ) -> bytes:
+        info = archive.getinfo(self.name_map.get(name, name))
+        if info.is_dir():
+            raise PublishError(f"{label}不是文件：{name}")
+        declared = info.file_size
+        if declared < 0 or declared > max_bytes:
+            raise PublishError(f"{label}超过单文件上限：{name}")
+        if declared > self.remaining:
+            raise PublishError("源码包解压总大小超过上限")
+        limit = min(max_bytes, self.remaining)
+        chunks: list[bytes] = []
+        total = 0
+        try:
+            with archive.open(info) as stream:
+                while True:
+                    chunk = stream.read(min(65536, limit - total + 1))
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > limit:
+                        if limit < max_bytes:
+                            raise PublishError("源码包解压总大小超过上限")
+                        raise PublishError(f"{label}超过单文件上限：{name}")
+                    chunks.append(chunk)
+        except PublishError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise PublishError(f"读取{label}失败：{security_utils.safe_exception_text(exc)}") from exc
+        self.remaining -= total
+        return b"".join(chunks)
 JAVA_PACKAGE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$")
 ALLOWED_META_FIELDS = frozenset({
     "applyHint", "author", "authorLinks", "description", "developers", "devices",
@@ -1291,14 +1348,19 @@ def xml_local_name(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
 
 
-def read_resource_values(archive: zipfile.ZipFile, names: list[str]) -> tuple[dict[str, str], dict[str, list[str]]]:
+def read_resource_values(
+    archive: zipfile.ZipFile,
+    names: list[str],
+    budget: ZipReadBudget | None = None,
+) -> tuple[dict[str, str], dict[str, list[str]]]:
+    budget = budget or ZipReadBudget()
     strings: dict[str, str] = {}
     arrays: dict[str, list[str]] = {}
     for name in names:
         if not re.search(r"(?:^|/)res/values[^/]*/[^/]+\.xml$", name):
             continue
         try:
-            root = ET.fromstring(archive.read(name))
+            root = ET.fromstring(budget.read(archive, name, label="资源 XML"))
         except (ET.ParseError, KeyError):
             continue
         for element in root:
@@ -1320,7 +1382,12 @@ def read_resource_values(archive: zipfile.ZipFile, names: list[str]) -> tuple[di
     return strings, arrays
 
 
-def read_gradle_module_metadata(archive: zipfile.ZipFile, names: list[str]) -> dict[str, Any]:
+def read_gradle_module_metadata(
+    archive: zipfile.ZipFile,
+    names: list[str],
+    budget: ZipReadBudget | None = None,
+) -> dict[str, Any]:
+    budget = budget or ZipReadBudget()
     metadata: dict[str, Any] = {}
     files = sorted(
         (name for name in names if name.endswith(("build.gradle.kts", "build.gradle"))),
@@ -1328,7 +1395,7 @@ def read_gradle_module_metadata(archive: zipfile.ZipFile, names: list[str]) -> d
     )
     for name in files:
         try:
-            text = archive.read(name).decode("utf-8", "replace")
+            text = budget.read(archive, name, label="Gradle 配置").decode("utf-8", "replace")
         except KeyError:
             continue
         patterns = {
@@ -1346,17 +1413,23 @@ def read_gradle_module_metadata(archive: zipfile.ZipFile, names: list[str]) -> d
     return metadata
 
 
-def read_source_metadata(archive: zipfile.ZipFile, names: list[str], sources: dict[str, str]) -> dict[str, Any]:
+def read_source_metadata(
+    archive: zipfile.ZipFile,
+    names: list[str],
+    sources: dict[str, str],
+    budget: ZipReadBudget | None = None,
+) -> dict[str, Any]:
+    budget = budget or ZipReadBudget()
     manifests = [name for name in names if name == "AndroidManifest.xml" or name.endswith("/AndroidManifest.xml")]
     if not manifests:
         raise PublishError("源码包里缺少 AndroidManifest.xml")
     manifest_name = min(manifests, key=lambda name: name.count("/"))
     try:
-        root = ET.fromstring(archive.read(manifest_name))
+        root = ET.fromstring(budget.read(archive, manifest_name, label="AndroidManifest.xml"))
     except ET.ParseError as exc:
         raise PublishError(f"源码包的 AndroidManifest.xml 解析失败：{exc}") from exc
-    strings, arrays = read_resource_values(archive, names)
-    gradle_meta = read_gradle_module_metadata(archive, names)
+    strings, arrays = read_resource_values(archive, names, budget)
+    gradle_meta = read_gradle_module_metadata(archive, names, budget)
     android_ns = "{http://schemas.android.com/apk/res/android}"
 
     def attr(element: ET.Element, key: str) -> str:
@@ -1410,14 +1483,14 @@ def read_source_metadata(archive: zipfile.ZipFile, names: list[str], sources: di
     if not scope:
         for name in names:
             if name.endswith(("assets/scope.list", "META-INF/xposed/scope.list")):
-                for line in archive.read(name).decode("utf-8", "replace").splitlines():
+                for line in budget.read(archive, name, max_bytes=MAX_MODULE_JSON_BYTES, label="scope.list").decode("utf-8", "replace").splitlines():
                     value = line.strip()
                     if value and not value.startswith("#"):
                         scope.append(value)
     first_asset = next((name for name in names if name.endswith("assets/xposed_init")), "")
     xposed_entry = ""
     if first_asset:
-        for line in archive.read(first_asset).decode("utf-8", "replace").splitlines():
+        for line in budget.read(archive, first_asset, max_bytes=MAX_MODULE_JSON_BYTES, label="xposed_init").decode("utf-8", "replace").splitlines():
             value = line.strip()
             if value and not value.startswith("#"):
                 xposed_entry = value
@@ -1446,7 +1519,7 @@ def read_source_metadata(archive: zipfile.ZipFile, names: list[str], sources: di
     ]
     if meta_candidates:
         meta_name = min(meta_candidates, key=lambda name: (name.count("/"), len(name)))
-        meta_raw = archive.read(meta_name)
+        meta_raw = budget.read(archive, meta_name, max_bytes=MAX_MODULE_JSON_BYTES, label="module.json")
         if len(meta_raw) > MAX_MODULE_JSON_BYTES:
             raise PublishError(f"源码包里的 {meta_name} 超过 256KB 上限")
         try:
@@ -3024,12 +3097,20 @@ def build_source_package(raw_bytes: bytes) -> tuple[dict[str, Any], bytes]:
     except zipfile.BadZipFile as exc:
         raise PublishError("上传内容不是有效的源码 zip") from exc
     with archive:
-        names = [
-            name for name in archive.namelist()
+        infos = archive.infolist()
+        if len(infos) > MAX_SOURCE_ARCHIVE_ENTRIES:
+            raise PublishError("源码包文件数量超过上限")
+        entries = [
+            (normalize_source_name(name), name)
+            for name in archive.namelist()
             if name and not name.endswith("/") and not name.startswith("__MACOSX/")
         ]
+        names = [name for name, _ in entries]
+        if len(set(names)) != len(names):
+            raise PublishError("源码包存在重复文件路径")
+        budget = ZipReadBudget(name_map=dict(entries))
         all_source_bytes = {
-            name: archive.read(name)
+            name: budget.read(archive, name, max_bytes=MAX_SOURCE_ENTRY_BYTES, label="源码文件")
             for name in names
             if is_build_source_path(name, ".java") or is_build_source_path(name, ".kt")
         }
@@ -3040,7 +3121,7 @@ def build_source_package(raw_bytes: bytes) -> tuple[dict[str, Any], bytes]:
         source_texts = {
             name: data.decode("utf-8", "replace") for name, data in all_source_bytes.items()
         }
-        meta_info = read_source_metadata(archive, names, source_texts)
+        meta_info = read_source_metadata(archive, names, source_texts, budget)
     compile_only_bytes = {
         name: data for name, data in all_source_bytes.items()
         if is_compile_only_source(name, source_texts.get(name, ""))
@@ -3353,8 +3434,56 @@ def validate_meta(meta: dict[str, Any]) -> None:
                 normalized != "system" and not SCOPE_RE.fullmatch(normalized)
             ):
                 raise PublishError(f"module.json 的 scopeNames 包含非法作用域：{key}")
-    if "settings" in meta and not isinstance(meta["settings"], list):
-        raise PublishError("module.json 的 settings 必须是数组")
+    if "settings" in meta:
+        settings = meta.get("settings")
+        if not isinstance(settings, list):
+            raise PublishError("module.json 的 settings 必须是数组")
+        if len(settings) > MAX_SETTINGS:
+            raise PublishError(f"module.json 的 settings 最多 {MAX_SETTINGS} 项")
+        setting_keys: set[str] = set()
+        for item in settings:
+            if not isinstance(item, dict):
+                raise PublishError("module.json 的 settings 每一项必须是对象")
+            key = item.get("key")
+            title = item.get("title")
+            setting_type = item.get("type", "switch")
+            if not isinstance(key, str) or not SETTING_KEY_RE.fullmatch(key):
+                raise PublishError("module.json 的 settings 包含非法 key")
+            if key in RESERVED_SETTING_KEYS:
+                raise PublishError(f"module.json 的 settings 不能使用保留 key：{key}")
+            if key in setting_keys:
+                raise PublishError(f"module.json 的 settings key 重复：{key}")
+            setting_keys.add(key)
+            if not isinstance(title, str) or not title.strip() or len(title) > 200:
+                raise PublishError(f"module.json 的 settings 标题不合法：{key}")
+            if not isinstance(setting_type, str) or setting_type not in SETTING_TYPES:
+                raise PublishError(f"module.json 的 settings 类型不支持：{key}")
+    else:
+        setting_keys = set()
+    if "hotToggle" in meta and not isinstance(meta.get("hotToggle"), bool):
+        raise PublishError("module.json 的 hotToggle 必须是布尔值")
+    if "hotOff" in meta:
+        hot_off = meta.get("hotOff")
+        if not isinstance(hot_off, dict):
+            raise PublishError("module.json 的 hotOff 必须是对象")
+        if meta.get("hotToggle") is not True:
+            raise PublishError("module.json 声明 hotOff 时必须同时设置 hotToggle: true")
+        if len(hot_off) > MAX_HOT_OFF_KEYS:
+            raise PublishError(f"module.json 的 hotOff 最多 {MAX_HOT_OFF_KEYS} 项")
+        for key, value in hot_off.items():
+            if not isinstance(key, str) or key in RESERVED_SETTING_KEYS:
+                raise PublishError("module.json 的 hotOff 不能使用保留 key")
+            if key not in setting_keys:
+                raise PublishError(f"module.json 的 hotOff 只能覆盖已声明的设置：{key}")
+            if isinstance(value, bool):
+                continue
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                if value != value or abs(value) > 1_000_000_000_000:
+                    raise PublishError(f"module.json 的 hotOff 数值不合法：{key}")
+                continue
+            if isinstance(value, str) and len(value) <= MAX_HOT_OFF_STRING:
+                continue
+            raise PublishError(f"module.json 的 hotOff 值不合法：{key}")
     if "pages" in meta and not isinstance(meta["pages"], list):
         raise PublishError("module.json 的 pages 必须是数组")
     for key in ("systems", "devices", "scopeVersions"):
@@ -3804,6 +3933,17 @@ def verify_online(module_id: str, version_code: int, zip_bytes: bytes) -> None:
     raise PublishError(last_error)
 
 
+def enforce_hot_toggle_policy(meta: dict[str, Any], existing: dict[str, Any] | None) -> None:
+    """支持热切换可跳过杀作用域进程，只有管理员或原本已获准热切换的模块才能新增/开启。"""
+    if meta.get("hotToggle") is not True:
+        return
+    if isinstance(existing, dict) and existing.get("hotToggle") is True:
+        return
+    if is_admin_user_id(current_actor_id()):
+        return
+    raise PublishError("仅管理员可以新增或开启支持热切换的扩展模块")
+
+
 def publish(meta: dict[str, Any], dex: bytes, changelog: str) -> dict[str, Any]:
     validate_meta(meta)
     canonical = build_canonical_package(meta, dex)
@@ -3835,6 +3975,7 @@ def publish(meta: dict[str, Any], dex: bytes, changelog: str) -> dict[str, Any]:
             raise PublishError(
                 "无权更新已有模块：仅原上传者、原始开源模块开发者、管理员显式绑定的维护者或站点管理员可以更新"
             )
+    enforce_hot_toggle_policy(meta, existing)
     normalized_log = normalize_changelog(changelog)
     if not normalized_log:
         normalized_log = normalize_changelog(str(meta.get("updateLog") or ""))

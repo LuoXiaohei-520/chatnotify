@@ -221,39 +221,103 @@ def download_attachment(url: str, token: str = "") -> bytes:
         raise RuntimeError(str(exc)) from exc
 
 
-def dex_strings(raw: bytes) -> str:
-    """只取 DEX 字符串常量，避免字节码二进制碰巧出现 su/-c 等短词造成误报。"""
+class SecurityScanError(ValueError):
+    """模块扫描输入异常或超出安全预算；调用方必须拒绝发布，不能静默跳过。"""
+
+
+MAX_DEX_STRINGS = 1_000_000
+MAX_DEX_STRING_BYTES = 64 * 1024
+MAX_DEX_TEXT_CHARS = 8 * 1024 * 1024
+MAX_SCAN_ENTRY_BYTES = 4 * 1024 * 1024
+MAX_SCAN_RAW_BYTES = 8 * 1024 * 1024
+MAX_SCAN_TEXT_CHARS = 8 * 1024 * 1024
+MAX_SCAN_ENTRIES = 5000
+
+
+def _read_uleb128(raw: bytes, offset: int) -> tuple[int, int]:
+    value = 0
+    shift = 0
+    for _ in range(5):
+        if offset >= len(raw):
+            raise SecurityScanError("DEX 字符串长度字段不完整")
+        byte = raw[offset]
+        offset += 1
+        value |= (byte & 0x7F) << shift
+        if not byte & 0x80:
+            return value, offset
+        shift += 7
+    raise SecurityScanError("DEX 字符串长度字段不合法")
+
+
+def dex_strings(raw: bytes, max_chars: int = MAX_DEX_TEXT_CHARS) -> str:
+    """完整提取 DEX 全部字符串常量；结构异常或超预算时失败关闭，禁止截断跳过。"""
     if len(raw) < 0x70 or raw[:4] != b"dex\n":
-        return raw.decode("latin1", "ignore")
+        raise SecurityScanError("DEX 文件头不合法，无法完成安全检测")
     count = int.from_bytes(raw[0x38:0x3C], "little")
     ids_off = int.from_bytes(raw[0x3C:0x40], "little")
-    if count <= 0 or ids_off <= 0 or ids_off + count * 4 > len(raw):
-        return raw.decode("latin1", "ignore")
+    if count <= 0 or ids_off < 0x70 or ids_off + count * 4 > len(raw):
+        raise SecurityScanError("DEX 字符串表结构异常，无法完成安全检测")
+    if count > MAX_DEX_STRINGS:
+        raise SecurityScanError(f"DEX 字符串数量超过上限（{MAX_DEX_STRINGS}）")
     out: list[str] = []
-    for index in range(min(count, 300000)):
+    used = 0
+    for index in range(count):
         off = ids_off + index * 4
         data_off = int.from_bytes(raw[off:off + 4], "little")
-        if data_off <= 0 or data_off >= len(raw):
-            continue
-        p = data_off
-        while p < len(raw) and (raw[p] & 0x80):
-            p += 1
-        p += 1
-        start = p
-        while p < len(raw) and raw[p] != 0:
-            p += 1
-        if p > start:
-            out.append(raw[start:p].decode("utf-8", "replace"))
+        if data_off < 0x70 or data_off >= len(raw):
+            raise SecurityScanError("DEX 字符串偏移越界，无法完成安全检测")
+        utf16_len, p = _read_uleb128(raw, data_off)
+        if utf16_len > MAX_DEX_STRING_BYTES or p >= len(raw):
+            raise SecurityScanError("DEX 字符串长度异常，无法完成安全检测")
+        end_limit = min(len(raw), p + MAX_DEX_STRING_BYTES)
+        end = raw.find(b"\x00", p, end_limit)
+        if end < 0 or end - p > MAX_DEX_STRING_BYTES:
+            raise SecurityScanError("DEX 字符串过长或缺少结束符，无法完成安全检测")
+        try:
+            text = raw[p:end].decode("utf-8", "replace")
+        except Exception:
+            text = raw[p:end].decode("latin1", "replace")
+        used += len(text) + 1
+        if used > max_chars:
+            raise SecurityScanError("DEX 字符串展开内容超过安全检测上限")
+        out.append(text)
     return "\n".join(out)
+
+
+def _read_zip_entry_limited(archive: zipfile.ZipFile, info: zipfile.ZipInfo, limit: int) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    try:
+        with archive.open(info) as stream:
+            while True:
+                chunk = stream.read(min(65536, limit - total + 1))
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > limit:
+                    raise SecurityScanError(f"模块文件过大，无法完成安全检测（{info.filename}）")
+                chunks.append(chunk)
+    except SecurityScanError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise SecurityScanError(f"读取模块文件失败（{info.filename}）：{exc}") from exc
+    return b"".join(chunks)
 
 
 def collect_scan_text(data: bytes) -> str:
     parts: list[str] = []
-    total = 0
-    limit = 8 * 1024 * 1024
+    text_chars = 0
+    raw_total = 0
     if zipfile.is_zipfile(io.BytesIO(data)):
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            for info in archive.infolist():
+        try:
+            archive = zipfile.ZipFile(io.BytesIO(data))
+        except zipfile.BadZipFile as exc:
+            raise SecurityScanError("模块包不是有效的 zip 文件") from exc
+        with archive:
+            infos = archive.infolist()
+            if len(infos) > MAX_SCAN_ENTRIES:
+                raise SecurityScanError("模块包条目数过多，无法完成安全检测")
+            for info in infos:
                 if info.is_dir():
                     continue
                 name = info.filename.lower()
@@ -263,25 +327,26 @@ def collect_scan_text(data: bytes) -> str:
                     ".rc", ".prop", ".cfg", ".conf", ".ini", ".yaml", ".yml", ".html",
                 )):
                     continue
-                if info.file_size > 4 * 1024 * 1024:
-                    continue
-                try:
-                    raw = archive.read(info.filename)
-                except Exception:
-                    continue
-                if total + len(raw) > limit:
-                    raw = raw[:max(0, limit - total)]
+                if info.file_size < 0 or info.file_size > MAX_SCAN_ENTRY_BYTES:
+                    raise SecurityScanError(f"模块文件过大，无法完成安全检测（{info.filename}）")
+                if raw_total + info.file_size > MAX_SCAN_RAW_BYTES:
+                    raise SecurityScanError("模块扫描内容超过上限，无法完成安全检测")
+                raw = _read_zip_entry_limited(archive, info, min(MAX_SCAN_ENTRY_BYTES, MAX_SCAN_RAW_BYTES - raw_total))
                 if not raw:
-                    break
-                total += len(raw)
+                    continue
+                raw_total += len(raw)
                 if name.endswith(".dex"):
-                    parts.append(dex_strings(raw))
+                    text = dex_strings(raw, MAX_SCAN_TEXT_CHARS - text_chars)
                 else:
-                    parts.append(raw.decode("utf-8", "ignore"))
-                if total >= limit:
-                    break
+                    text = raw.decode("utf-8", "ignore")
+                text_chars += len(text) + 1
+                if text_chars > MAX_SCAN_TEXT_CHARS:
+                    raise SecurityScanError("模块扫描文本超过上限，无法完成安全检测")
+                parts.append(text)
     else:
-        parts.append(data[:limit].decode("latin1", "ignore"))
+        if len(data) > MAX_SCAN_TEXT_CHARS:
+            raise SecurityScanError("模块扫描内容超过上限，无法完成安全检测")
+        parts.append(data.decode("latin1", "ignore"))
     return "\n".join(parts)
 
 
@@ -453,7 +518,18 @@ def inspect_issue(body: str, number: int, token: str) -> dict[str, Any]:
             "securitySummary": "",
             "securityDetails": [],
         }
-    security = local_security_scan(collect_scan_text(data), module_id_from_package(data))
+    try:
+        scan_text = collect_scan_text(data)
+        security = local_security_scan(scan_text, module_id_from_package(data))
+    except SecurityScanError as exc:
+        security = {
+            "summary": "风险等级：高（无法完成安全检测）",
+            "details": [f"安全检测失败：{exc}"],
+            "root": False,
+            "destructive": False,
+            "sensitivePermissions": [],
+            "rejectReasons": [f"安全检测失败：{exc}"],
+        }
     vt = virustotal_scan(data)
     virus_summary = vt["summary"]
     if not os.environ.get("VIRUSTOTAL_API_KEY", "").strip():

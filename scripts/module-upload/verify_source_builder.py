@@ -3,9 +3,12 @@
 
 from __future__ import annotations
 
+import array
 import io
 import json
+import os
 import subprocess
+import sys
 import tempfile
 import zipfile
 from pathlib import Path
@@ -951,11 +954,14 @@ def check_cloud_hardening_round() -> None:
         b"dex\n035\x00",
     )
     assert "padding" not in parsed_meta
-    huge_meta = dict(base_meta, settings=[{"value": "x" * (300 * 1024)}])
+    huge_meta = dict(base_meta, settings=[
+        {"key": f"huge_{i}", "title": "测试", "type": "switch", "summary": "x" * 1024}
+        for i in range(400)
+    ])
     try:
         pm.validate_meta(huge_meta)
     except pm.PublishError as exc:
-        assert "256KB" in str(exc) or "过大" in str(exc)
+        assert "256KB" in str(exc) or "过大" in str(exc), exc
     else:
         raise AssertionError("超大 module.json 元数据未被拒绝")
     try:
@@ -1058,6 +1064,149 @@ def check_cloud_hardening_round() -> None:
     assert "模块转正超时" in lessons and "check_cloud_hardening_round" in lessons
 
 
+def check_security_fixes_round() -> None:
+    # 1) DEX 字符串扫描不能截断到前 30 万条，排在前面的填充不能藏住恶意字符串。
+    padding_count = 300_000
+    string_count = padding_count + 2
+    ids_off = 0x70
+    data_off = ids_off + string_count * 4
+    benign_off = data_off
+    su_off = benign_off + 3
+    dash_c_off = su_off + 4
+    raw = bytearray(data_off + 11)
+    raw[:4] = b"dex\n"
+    raw[0x38:0x3C] = string_count.to_bytes(4, "little")
+    raw[0x3C:0x40] = ids_off.to_bytes(4, "little")
+    raw[data_off:data_off + 3] = b"\x01a\x00"
+    raw[su_off:su_off + 4] = b"\x02su\x00"
+    raw[dash_c_off:dash_c_off + 4] = b"\x02-c\x00"
+    ids = array.array("I", [benign_off] * padding_count + [su_off, dash_c_off])
+    if sys.byteorder != "little":
+        ids.byteswap()
+    raw[ids_off:data_off] = ids.tobytes()
+    extracted = review_scan.dex_strings(bytes(raw))
+    assert "\nsu\n-c\n" in "\n" + extracted + "\n", "第 30 万条之后的 DEX 字符串必须继续扫描"
+    padded_scan = review_scan.local_security_scan(extracted)
+    assert padded_scan["root"] and "Root 提权参数组合（su + -c）" in padded_scan["rejectReasons"][0], padded_scan
+
+    def single_string_dex(data: bytes) -> bytes:
+        dex = bytearray(0x74 + len(data))
+        dex[:4] = b"dex\n"
+        dex[0x38:0x3C] = (1).to_bytes(4, "little")
+        dex[0x3C:0x40] = (0x70).to_bytes(4, "little")
+        dex[0x70:0x74] = (0x74).to_bytes(4, "little")
+        dex[0x74:] = data
+        return bytes(dex)
+
+    for bad_dex in (
+        single_string_dex(b"\x03abc"),  # 缺少 NUL 结束符
+        single_string_dex(b"\x80\x80\x04" + b"a" * 70000 + b"\x00"),  # 超过单字符串 64KB 上限
+        b"not-a-dex",
+    ):
+        try:
+            review_scan.dex_strings(bad_dex)
+        except review_scan.SecurityScanError:
+            pass
+        else:
+            raise AssertionError("畸形或超长 DEX 字符串未被失败关闭")
+
+    # 2) 扫描到超大条目时必须直接拒绝，不能静默 continue 跳过。
+    oversized = make_zip({"module.json": "{}", "big.txt": "x" * (4 * 1024 * 1024 + 1)})
+    try:
+        review_scan.collect_scan_text(oversized)
+    except review_scan.SecurityScanError as exc:
+        assert "过大" in str(exc) or "上限" in str(exc), exc
+    else:
+        raise AssertionError("超大扫描条目的模块未被失败关闭")
+
+    # 3) 元数据：host_enabled 为宿主保留键；hotToggle/hotOff 必须严格校验。
+    base_meta = {
+        "id": "com-test-security-fixes",
+        "name": "安全修复测试",
+        "version": "1.0.0",
+        "versionCode": 1,
+        "entry": "com.example.Hook",
+        "scope": ["android"],
+    }
+    setting = {"key": "recents_beautify", "title": "后台美化", "type": "switch", "default": True}
+    valid_hot = dict(base_meta, settings=[setting], hotToggle=True, hotOff={"recents_beautify": False})
+    pm.validate_meta(valid_hot)
+    invalid_metas = [
+        dict(base_meta, settings=[{"key": "host_enabled", "title": "保留", "type": "switch"}]),
+        dict(base_meta, settings=[setting, dict(setting)]),
+        dict(base_meta, settings=["not-object"]),
+        dict(base_meta, settings=[{"key": "x", "title": "坏类型", "type": "unknown"}]),
+        dict(base_meta, settings=[setting], hotToggle="yes"),
+        dict(base_meta, settings=[setting], hotToggle=True, hotOff=["bad"]),
+        dict(base_meta, settings=[setting], hotToggle=True, hotOff={"host_enabled": True}),
+        dict(base_meta, settings=[setting], hotToggle=True, hotOff={"unknown_key": False}),
+        dict(base_meta, settings=[setting], hotToggle=True, hotOff={"recents_beautify": [1, 2]}),
+        dict(base_meta, settings=[setting], hotToggle=False, hotOff={"recents_beautify": False}),
+    ]
+    for invalid in invalid_metas:
+        try:
+            pm.validate_meta(invalid)
+        except pm.PublishError:
+            pass
+        else:
+            raise AssertionError(f"非法热切换元数据未被拒绝：{invalid}")
+    old_actor = os.environ.get("ACTOR_ID")
+    try:
+        os.environ["ACTOR_ID"] = "12345"
+        try:
+            pm.enforce_hot_toggle_policy(valid_hot, None)
+        except pm.PublishError:
+            pass
+        else:
+            raise AssertionError("普通上传者新增 hotToggle 模块未被拒绝")
+        pm.enforce_hot_toggle_policy(valid_hot, {"hotToggle": True})
+        os.environ["ACTOR_ID"] = pm.OWNER_ID
+        pm.enforce_hot_toggle_policy(valid_hot, None)
+    finally:
+        if old_actor is None:
+            os.environ.pop("ACTOR_ID", None)
+        else:
+            os.environ["ACTOR_ID"] = old_actor
+
+    # 4) 源码 zip 读取必须走单项+累计解压预算。
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("big.txt", b"x" * 1000)
+    with zipfile.ZipFile(io.BytesIO(buf.getvalue())) as archive:
+        try:
+            pm.ZipReadBudget(100).read(archive, "big.txt", max_bytes=1000)
+        except pm.PublishError as exc:
+            assert "总大小" in str(exc) or "上限" in str(exc), exc
+        else:
+            raise AssertionError("源码 zip 累计解压超限未被拒绝")
+        try:
+            pm.ZipReadBudget(5000).read(archive, "big.txt", max_bytes=100)
+        except pm.PublishError as exc:
+            assert "单文件" in str(exc) or "上限" in str(exc), exc
+        else:
+            raise AssertionError("源码 zip 单文件超限未被拒绝")
+
+    upload = Path(__file__).resolve().parent
+    publish_src = (upload / "publish_module.py").read_text(encoding="utf-8")
+    review_src = (upload / "sync_review_index.py").read_text(encoding="utf-8")
+    for needle in ("MAX_DEX_STRINGS", "MAX_DEX_STRING_BYTES", "MAX_SCAN_TEXT_CHARS", "SecurityScanError"):
+        assert needle in review_src, f"sync_review_index.py 缺少扫描加固标记：{needle}"
+    for needle in ("ZipReadBudget", "MAX_SOURCE_TOTAL_BYTES", "MAX_SOURCE_ARCHIVE_ENTRIES", "enforce_hot_toggle_policy", "RESERVED_SETTING_KEYS"):
+        assert needle in publish_src, f"publish_module.py 缺少安全修复标记：{needle}"
+    root = Path(__file__).resolve().parents[2]
+    agents = (root / "AGENTS.md").read_text(encoding="utf-8")
+    copilot = (root / ".github/copilot-instructions.md").read_text(encoding="utf-8")
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    for text, label in ((agents, "AGENTS.md"), (copilot, ".github/copilot-instructions.md"), (readme, "README.md")):
+        for needle in (
+            "全量扫描 DEX 字符串", "SecurityScanError", "host_enabled", "hotToggle",
+            "ZipReadBudget", "实时活动查询失败", "MODULE_EVENT",
+        ):
+            assert needle in text, f"{label} 缺少本轮安全修复规则：{needle}"
+    assert "30 万" in agents and "30 万" in copilot
+    assert "失败关闭" in agents and "失败关闭" in copilot
+
+
 if __name__ == "__main__":
     check_xposed_kotlin()
     check_xposed_replacement_api()
@@ -1074,4 +1223,5 @@ if __name__ == "__main__":
     check_release_signing_rules()
     check_security_hardening()
     check_cloud_hardening_round()
+    check_security_fixes_round()
     print("源码构建器校验通过：源码元数据保留、Kotlin Xposed、Kotlin 原生插件、Java Xposed、编译期桩类排除、作用域与日志规范化、框架包名适配、上传 Root 安全检测、上传身份与附件下载安全、原始开源开发者更新授权、更新校验与已有模块保护、热切换规则回写、索引签名与密钥传递、云端路径/元数据/索引/公告图片/清理安全加固")

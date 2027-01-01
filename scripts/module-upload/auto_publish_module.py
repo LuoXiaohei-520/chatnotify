@@ -158,10 +158,13 @@ def main() -> int:
         # 先做同编号权限校验与身份保留，再按最终元数据生成待检测/发布的规范包。
         duplicate_detector.check_duplicate(meta, dex)
         canonical = base.build_canonical_package(meta, dex)
-        scan_parts = [scan.collect_scan_text(canonical)]
-        raw_package = _STATE.get("raw_package")
-        if isinstance(raw_package, bytes) and raw_package:
-            scan_parts.insert(0, scan.collect_scan_text(raw_package))
+        try:
+            scan_parts = [scan.collect_scan_text(canonical)]
+            raw_package = _STATE.get("raw_package")
+            if isinstance(raw_package, bytes) and raw_package:
+                scan_parts.insert(0, scan.collect_scan_text(raw_package))
+        except scan.SecurityScanError as exc:
+            raise base.ModuleRejected(str(meta.get("id") or ""), "beta", f"安全检测失败：{exc}") from exc
         security = scan.local_security_scan("\n".join(scan_parts), str(meta.get("id") or ""))
         vt = scan.virustotal_scan(canonical)
         reasons: list[str] = []

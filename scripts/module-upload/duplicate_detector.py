@@ -75,29 +75,13 @@ def _read_uleb128(data: bytes, offset: int) -> tuple[int, int]:
 
 
 def _dex_strings(data: bytes) -> list[str]:
-    if len(data) < 112 or not data.startswith(b"dex\n"):
-        return []
-    count, table_off = struct.unpack_from("<II", data, 0x38)
-    strings: list[str] = []
-    for index in range(min(count, 200000)):
-        pos = table_off + index * 4
-        if pos + 4 > len(data):
-            break
-        str_off = struct.unpack_from("<I", data, pos)[0]
-        if str_off >= len(data):
-            strings.append("")
-            continue
-        _, start = _read_uleb128(data, str_off)
-        end = data.find(b"\x00", start)
-        if end < 0:
-            end = len(data)
-        raw = data[start:end]
-        try:
-            text = raw.decode("utf-8", "replace")
-        except Exception:
-            text = raw.decode("latin1", "replace")
-        strings.append(text)
-    return strings
+    import sync_review_index as review_scan
+
+    try:
+        text = review_scan.dex_strings(data)
+    except review_scan.SecurityScanError as exc:
+        raise base.PublishError(f"DEX 字符串解析失败：{exc}") from exc
+    return text.split("\n") if text else []
 
 
 def dex_structure(dex: bytes) -> dict[str, Any]:
