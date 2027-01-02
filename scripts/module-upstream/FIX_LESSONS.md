@@ -192,3 +192,10 @@
 - 修复：新增 `_idDerived`、`_apkWithoutModuleJson`、`_sourceWithoutModuleJson` 内部标记；`apply_existing_update_metadata` 对推导编号按标题绑定目标（显式编号不一致仍拒绝），从线上模块包继承完整元数据并合并 `scope`，过滤 `hotOff` 的 `host_enabled`，版本名变化但 versionCode 未递增时自动设为线上最大 versionCode+1（同名版本仍拒绝）。GameBlur 1.7 适配源码同步修复 `isAlternateDock`（先按资源名识别 `edv_edge_dock`）并更新 `module.json`（version=1.7、versionCode=18、hotOff 删除 host_enabled）发布测试版。
 - 回归门禁：`verify_source_builder.py` 的 `check_derived_apk_update_metadata` 校验编号绑定、设置/热切换继承、scope 合并、versionCode 自动递增、显式编号不一致拒绝与同名版本不抬号；发布前跑完整 verify，发布后回读线上 `modules.json` 与 `gameblur.zip` 确认 version=1.7/versionCode=18/hotToggle=true/settings 3 项/hotOff 3 项。
 
+## 27. 上游监控漏登记 LiquidTab、扫描间隔过长且失败后重复尝试
+
+- 现象：LiquidTab 液态底栏上游已发布 v3.0.3（2027-01-02 17:09），但 `module-upstream-sync` 没有任何待适配通知或自动动作。
+- 根因：`scripts/module-upstream/upstreams.json` 只登记了 5 个模块，`liquidtab` 不在监听清单里；该模块是从测试版转正/修改进入正式版的，之前只在 `auto_publish_module.py` 上传成功时调用 `bind_upstream`，转正和修改信息没有补登记。同时工作流每 6 小时才扫一次，v3.0.3 发布时刚好错过上一轮扫描。
+- 修复：把 `liquidtab`（`big-dictator/LiquidTab`）补进 `upstreams.json`；`edit_module.py` 与 `promote_module.py` 在模块信息修改、转正成功后都调用 `bind_upstream.bind_upstream` 补登记，`bind_upstream.py` 对已登记且仓库/适配器/上传者一致的情况不重复写文件；`sync_upstream.py` 在 `notifiedTag == tag` 时跳过同一失败版本的重复尝试，只有新版本或 `force_id` 才重试；`module-upstream-sync.yml` 从每 6 小时缩短为每 30 分钟（`7,37 * * * *`），避免错过新 Release。LiquidTab 本身仍是手工桥接适配，当前没有 `adapters/liquidtab.py`，机器人会先创建 `[上游更新待适配] liquidtab v3.0.3` Issue，不会自动发布未适配包。
+- 回归门禁：`verify_source_builder.py` 的 `check_upstream_monitor_rules` 必须断言 30 分钟 cron、`liquidtab` 绑定、`notifiedTag` 去重、转正/修改补绑定调用及 AGENTS/copilot/README/FIX_LESSONS 规则同步；新模块上传、修改、转正后必须检查 `upstreams.json` 是否已登记。
+

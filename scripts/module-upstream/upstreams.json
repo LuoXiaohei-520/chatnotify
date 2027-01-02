@@ -34,6 +34,13 @@
       "url": "https://github.com/chenfa6666/iqoo-fan-rpm",
       "adapter": "scripts/module-upstream/adapters/iqoo-fan-rpm.py",
       "uploader": "LuoXiaohei-520"
+    },
+    {
+      "id": "liquidtab",
+      "repo": "big-dictator/LiquidTab",
+      "url": "https://github.com/big-dictator/LiquidTab",
+      "adapter": "scripts/module-upstream/adapters/liquidtab.py",
+      "uploader": "LuoXiaohei-520"
     }
   ]
 }

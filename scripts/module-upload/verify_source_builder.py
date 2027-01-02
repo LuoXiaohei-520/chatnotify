@@ -1307,6 +1307,35 @@ def check_derived_apk_update_metadata() -> None:
             assert needle in text, f"{label} 缺少 APK 更新适配规则：{needle}"
 
 
+def check_upstream_monitor_rules() -> None:
+    root = Path(__file__).resolve().parents[2]
+    workflow = (root / ".github" / "workflows" / "module-upstream-sync.yml").read_text(encoding="utf-8")
+    assert 'cron: "7,37 * * * *"' in workflow, "上游同步必须每 30 分钟扫描"
+    upstreams = json.loads((root / "scripts" / "module-upstream" / "upstreams.json").read_text(encoding="utf-8"))
+    modules = upstreams.get("modules") if isinstance(upstreams, dict) else None
+    assert isinstance(modules, list)
+    liquidtab = next((item for item in modules if isinstance(item, dict) and item.get("id") == "liquidtab"), None)
+    assert liquidtab and liquidtab.get("repo") == "big-dictator/LiquidTab", "LiquidTab 必须登记到上游监控"
+    assert str(liquidtab.get("adapter") or "").endswith("adapters/liquidtab.py")
+    sync_src = (root / "scripts" / "module-upstream" / "sync_upstream.py").read_text(encoding="utf-8")
+    assert 'entry.get("notifiedTag") != tag' in sync_src, "同一失败版本不能每 30 分钟重复尝试"
+    promote_src = (root / "scripts" / "module-upload" / "promote_module.py").read_text(encoding="utf-8")
+    assert "bind_upstream.bind_upstream(beta_entry" in promote_src, "转正后必须补登记上游监控"
+    edit_src = (root / "scripts" / "module-upload" / "edit_module.py").read_text(encoding="utf-8")
+    assert 'bind_upstream.bind_upstream(meta, author) if str(meta.get("upstreamUrl") or "").strip() else {}' in edit_src
+    bind_src = (root / "scripts" / "module-upstream" / "bind_upstream.py").read_text(encoding="utf-8")
+    assert '"unchanged": True' in bind_src, "已登记且一致时不得重复写 upstreams.json"
+    for path in (
+        "AGENTS.md",
+        ".github/copilot-instructions.md",
+        "README.md",
+        "scripts/module-upstream/README.md",
+        "scripts/module-upstream/FIX_LESSONS.md",
+    ):
+        text = (root / path).read_text(encoding="utf-8")
+        assert "30 分钟" in text and "LiquidTab" in text and "notifiedTag" in text, f"{path} 缺少上游监控规则"
+
+
 if __name__ == "__main__":
     check_xposed_kotlin()
     check_xposed_replacement_api()
@@ -1325,4 +1354,5 @@ if __name__ == "__main__":
     check_cloud_hardening_round()
     check_security_fixes_round()
     check_derived_apk_update_metadata()
-    print("源码构建器校验通过：源码元数据保留、Kotlin Xposed、Kotlin 原生插件、Java Xposed、编译期桩类排除、作用域与日志规范化、框架包名适配、上传 Root 安全检测、上传身份与附件下载安全、原始开源开发者更新授权、更新校验与已有模块保护、热切换规则回写、索引签名与密钥传递、云端路径/元数据/索引/公告图片/清理安全加固")
+    check_upstream_monitor_rules()
+    print("源码构建器校验通过：源码元数据保留、Kotlin Xposed、Kotlin 原生插件、Java Xposed、编译期桩类排除、作用域与日志规范化、框架包名适配、上传 Root 安全检测、上传身份与附件下载安全、原始开源开发者更新授权、更新校验与已有模块保护、热切换规则回写、索引签名与密钥传递、云端路径/元数据/索引/公告图片/清理安全加固、上游监控绑定与去重")

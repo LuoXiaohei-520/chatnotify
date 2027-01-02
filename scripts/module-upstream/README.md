@@ -1,6 +1,6 @@
 # 扩展模块上游自动更新
 
-`upstreams.json` 绑定带原始开源仓库的扩展模块（正式版和测试版都会检测）。`module-upstream-sync.yml` 每 6 小时执行一次 `sync_upstream.py`：
+`upstreams.json` 绑定带原始开源仓库的扩展模块（正式版和测试版都会检测）。`module-upstream-sync.yml` 每 30 分钟执行一次 `sync_upstream.py`：
 
 1. 读取上游最新 Release；没有 Release 时读取最新 Tag。
 2. 读取上游默认分支最新 commit，与 `.github/upstream-state.json` 中记录的 `headSha` 比对，检测不发 Release 的源码更新。
@@ -12,10 +12,11 @@
    - 存在并通过 `adapters/<模块id>_verify.py` 逐项自检
 6. 全部通过才自动发布到**测试版仓库** `chatnotify-modules-beta`（不直接覆盖正式版）；测试确认后由站点管理员在模块详情页转正。
 7. 缺少适配器、快照未覆盖新版本、自检失败、构建或校验失败时，只创建/更新 `[上游更新待适配]` 或 `[上游分支更新]` Issue，并 @ 上传开发者，不发布模块包。
+8. 同一个上游版本失败并已通知后，状态里的 `notifiedTag` 记录该版本；后续定时扫描不再重复尝试同一版本，只有上游发布新版本或管理员用 `workflow_dispatch` 的 `force_id` 强制检查时才重试，避免每 30 分钟重复失败刷屏。
 
 上传自动绑定：
 
-- 上传表单的「原始开源链接」写入 `upstreamUrl`，用于绑定自动更新并在模块详情页「原始开源链接」分组展示；`bind_upstream.py` 读取 `upstreamUrl` 中的 GitHub 仓库并写入 `upstreams.json`（登记 `repo`、`adapter`、`uploader`），禁止再用 `openSource` 推断上游。
+- 上传表单的「原始开源链接」写入 `upstreamUrl`，用于绑定自动更新并在模块详情页「原始开源链接」分组展示；`bind_upstream.py` 读取 `upstreamUrl` 中的 GitHub 仓库并写入 `upstreams.json`（登记 `repo`、`adapter`、`uploader`），禁止再用 `openSource` 推断上游。上传、模块修改、测试版转正都必须调用 `bind_upstream.bind_upstream` 补登记；已登记且一致时不重复写入，避免漏掉 LiquidTab 这类从测试版转正的模块。
 - 「开源项目声明」写入 `openSource`，只用于模块详情页展示；上传流程由 `open_source.py` 解析，优先取表单填写，留空自动从源码/APK 的 `module.json` 读取，没有就不写，不能用「原始开源链接」替代。
 - 上传发布成功评论会明确告知上传开发者：已开启该上游的新版本与默认分支提交检测，后续适配成功先发测试版，失败会在 Issue 中 @ 上传开发者。
 

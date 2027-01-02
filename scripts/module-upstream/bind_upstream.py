@@ -101,18 +101,26 @@ def bind_upstream(meta: dict[str, Any], uploader: str = "") -> dict[str, Any]:
             None,
         )
         url = f"https://github.com/{repo}"
+        adapter_path = f"scripts/module-upstream/adapters/{module_id}.py"
         if existing is None:
             modules.append({
                 "id": module_id,
                 "repo": repo,
                 "url": url,
-                "adapter": f"scripts/module-upstream/adapters/{module_id}.py",
+                "adapter": adapter_path,
                 "uploader": login,
             })
         else:
+            if (
+                existing.get("repo") == repo
+                and existing.get("url") == url
+                and str(existing.get("adapter") or "") == adapter_path
+                and (not login or existing.get("uploader") == login)
+            ):
+                return {"bound": True, "repo": repo, "url": url, "unchanged": True}
             existing["repo"] = repo
             existing["url"] = url
-            existing.setdefault("adapter", f"scripts/module-upstream/adapters/{module_id}.py")
+            existing.setdefault("adapter", adapter_path)
             if login:
                 existing["uploader"] = login
         data["modules"] = modules

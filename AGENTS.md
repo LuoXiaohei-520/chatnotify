@@ -109,7 +109,7 @@
 - 快照适配器（FucSuperX、OriginModifier 等）遇到新上游版本时，必须更新 `adapters-src/<id>.zip` 的 `snapshot.json`（`tag`/`sourceTag` 必须与上游一致）、适配源码与 `module.json`；不能只改源码版本而让新功能的设置页/选项缺失。
 - 适配器发布元数据不能只继承旧索引的 `settings`/`pages`：FucSuperX 的 `fucsuperx.py` 必须调用 `apply_snapshot_meta` 合并快照中的 `name/summary/description/author/scope/scopeNames/systems/minHost/authorLinks/openSource/settings/pages`；保留 `hotToggle`/`hotOff` 与 `preserve_hot_toggle`；简介固定为 `OriginOS 7 液态玻璃与界面定制模块`，快照简介或入口被改动时必须报错。
 - verify 必须检查新上游新增的关键类、设置项、页面与选项（例如 FucSuperX 4.4.1 的 `LauncherRecents`、`RecentsConfig`、`IosLayout`、`SbWifiGeometry`、`recents_*`、`sb_capsule_ios_*`、`sb_capsule_wifi_style`、`sb_capsule_gap`、`recents` 页面和 `sb_capsule_style=5`），并继续检查热切换标记。
-- `notify_issue` 向已存在 Issue 追加评论前必须比对已有评论正文，相同失败正文只保留一条；重试仍可继续执行，但不得每 6 小时重复刷屏。
+- `notify_issue` 向已存在 Issue 追加评论前必须比对已有评论正文，相同失败正文只保留一条；重试仍可继续执行，但不得每次定时扫描重复刷屏。
 - 回归门禁：每次更新快照后本地用 `fucsuperx.py` 构建并运行 `fucsuperx_verify.py`；发布后回读测试版 `modules.json` 与模块 zip，确认版本、size/md5、settings/pages、`hotToggle` 与简介一致。
 
 ## 16. 扩展模块上传/编辑/降级/转正/下架必须按不可变 GitHub 数字 ID 鉴权
@@ -222,4 +222,10 @@
 - 已发生事故：Issue #64 上传 `GameBlur_1.7.zip`（实际是旧版 Xposed APK，没有 `assets/module.json`），云端按包名推导编号 `local-gamecube-sidebar-tint`，与标题目标 `gameblur` 不一致被查重驳回；同时包内 versionCode=17 与线上 1.6 相同，即使编号匹配也会因版本未递增失败，且会丢失原模块的 `settings` 与 `hotToggle/hotOff`。
 - 修复规则：`apk_to_package` 与 `build_source_package` 必须为推导编号打 `_idDerived` 标记、为无 `module.json` 的更新打 `_apkWithoutModuleJson`/`_sourceWithoutModuleJson` 标记；`apply_existing_update_metadata` 在 `[模块更新]` 标题存在线上模块且候选编号是推导值时，必须绑定标题目标编号；显式 `module.json` 编号不一致仍必须拒绝。无 `module.json` 的更新必须从线上模块包 `module.json` 继承 `settings/scopeNames/preview/hotToggle/pages/minHost/permissions/applyHint`，合并 `scope`，并按当前安全规则清理 `hotOff`（只保留已声明 setting key，禁止旧包 `host_enabled` 保留键）；版本名已变化但版本号不高于线上最大 versionCode 时必须自动接续为 `线上最大 versionCode + 1`，同名版本重复上传仍必须拒绝。
 - 回归门禁：`verify_source_builder.py` 的 `check_derived_apk_update_metadata` 必须断言 `_idDerived`/`_apkWithoutModuleJson`/`_sourceWithoutModuleJson`/`inherit_derived_update_metadata`/`advance_derived_update_version_code` 存在，并验证 `gameblur` 1.7 原始 APK 场景能绑定 `gameblur`、versionCode 从 17 自动变 18、继承 3 个设置与 3 个 hotOff（去掉 host_enabled）、合并 3 个作用域，而显式编号不一致与同名版本不会被改编号或抬版本。云端改后必须跑完整 verify 并推送 GitHub；发布 GameBlur 1.7 后回读线上索引确认 version=1.7/versionCode=18、hotToggle=true、3 个 settings 与 hotOff 完整。
+
+## 32. 上游监控不能漏登记，30 分钟扫描且失败不重复刷屏
+
+- 已发生事故：LiquidTab 液态底栏上游发布 v3.0.3 后适配机器人没有动作；根因是 `upstreams.json` 缺少 `liquidtab`，转正/修改流程未补调用 `bind_upstream`，而工作流每 6 小时才扫描一次。
+- 规则：上传、模块修改、测试版转正后只要 `upstreamUrl` 指向 GitHub 仓库，就必须调用 `bind_upstream.bind_upstream` 补登记到 `upstreams.json`；已登记且一致时 `bind_upstream.py` 不重复写入。`module-upstream-sync.yml` 每 30 分钟执行一次（`7,37 * * * *`）；`sync_upstream.py` 对 `notifiedTag == tag` 的同一失败版本跳过重复尝试，只有新版本或管理员 `force_id` 才重试。`liquidtab` 必须保持在监听清单中；没有适配器时机器人只创建 `[上游更新待适配]` Issue，禁止把未适配包直接发布。
+- 回归门禁：`verify_source_builder.py` 的 `check_upstream_monitor_rules` 必须断言 30 分钟 cron、`liquidtab` 绑定（`big-dictator/LiquidTab`）、`notifiedTag` 条件、修改/转正补绑定调用，以及 AGENTS.md、copilot-instructions.md、README 与 FIX_LESSONS.md 保留本规则。
 

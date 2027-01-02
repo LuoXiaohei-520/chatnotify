@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import time
+from pathlib import Path
 from typing import Any
 
 import requests
@@ -17,6 +18,11 @@ import publish_module as pub
 import release_signing
 import security_utils
 import unlist_module as cleanup
+
+_UPSTREAM_DIR = Path(__file__).resolve().parents[1] / "module-upstream"
+if str(_UPSTREAM_DIR) not in sys.path:
+    sys.path.insert(0, str(_UPSTREAM_DIR))
+import bind_upstream  # noqa: E402
 
 OWNER_LOGIN = pub.OWNER_LOGIN
 BETA_REPO = os.environ.get("BETA_REPO", "LuoXiaohei520/chatnotify-modules-beta")
@@ -299,6 +305,7 @@ def promote(
         remove_beta_module(module_id)
     except Exception as exc:  # noqa: BLE001 - 正式版已发布，需明确提示清理失败
         raise pub.PublishError(f"正式版已发布，但从测试版移除模块失败：{exc}") from exc
+    bind_upstream.bind_upstream(beta_entry, str(beta_entry.get("uploader") or ""))
     return result
 
 

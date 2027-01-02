@@ -428,7 +428,7 @@ def main() -> int:
         pub.verify_online(module_id, int(meta["versionCode"]), canonical)
 
         upstream_changed = "原始开源链接" in changed
-        upstream_result = bind_upstream.bind_upstream(meta, author) if upstream_changed else {}
+        upstream_result = bind_upstream.bind_upstream(meta, author) if str(meta.get("upstreamUrl") or "").strip() else {}
         changed_text = "、".join(changed + (["模块包"] if replaced else [])) or "无"
         lines = [
             "## 模块信息修改成功",
